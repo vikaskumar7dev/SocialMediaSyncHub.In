@@ -1,12 +1,12 @@
 -- AlterTable
-ALTER TABLE `metaconnection` ADD COLUMN `kind` ENUM('FACEBOOK', 'THREADS') NOT NULL DEFAULT 'FACEBOOK';
+ALTER TABLE `MetaConnection` ADD COLUMN `kind` ENUM('FACEBOOK', 'THREADS') NOT NULL DEFAULT 'FACEBOOK';
 
 -- AlterTable
-ALTER TABLE `post` ADD COLUMN `options` JSON NULL,
+ALTER TABLE `Post` ADD COLUMN `options` JSON NULL,
     ADD COLUMN `postType` ENUM('FEED', 'REEL', 'STORY') NOT NULL DEFAULT 'FEED';
 
 -- AlterTable
-ALTER TABLE `socialaccount` MODIFY `platform` ENUM('FACEBOOK', 'INSTAGRAM', 'THREADS') NOT NULL;
+ALTER TABLE `SocialAccount` MODIFY `platform` ENUM('FACEBOOK', 'INSTAGRAM', 'THREADS') NOT NULL;
 
 -- CreateTable
 CREATE TABLE `HashtagSet` (

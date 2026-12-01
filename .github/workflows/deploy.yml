@@ -59,6 +59,6 @@ jobs:
             cd /var/www/myapp
             git pull origin main
             docker compose up -d --no-build
-            docker compose exec -T web prisma migrate deploy
+            docker compose exec -T web sh -c 'prisma migrate resolve --rolled-back 20261130115001_media_and_post_sync 2>/dev/null || true; prisma migrate deploy'
             docker image prune -f
           EOF

@@ -1,9 +1,9 @@
 -- AlterTable
-ALTER TABLE `metaconnection` ADD COLUMN `refreshTokenEnc` TEXT NULL,
+ALTER TABLE `MetaConnection` ADD COLUMN `refreshTokenEnc` TEXT NULL,
     MODIFY `kind` ENUM('FACEBOOK', 'THREADS', 'GOOGLE', 'INSTAGRAM') NOT NULL DEFAULT 'FACEBOOK';
 
 -- AlterTable
-ALTER TABLE `socialaccount` ADD COLUMN `brandId` VARCHAR(191) NULL,
+ALTER TABLE `SocialAccount` ADD COLUMN `brandId` VARCHAR(191) NULL,
     MODIFY `platform` ENUM('FACEBOOK', 'INSTAGRAM', 'THREADS', 'YOUTUBE') NOT NULL;
 
 -- CreateTable
