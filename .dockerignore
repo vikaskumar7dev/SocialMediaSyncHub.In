@@ -8,7 +8,9 @@ npm-debug.log*
 # Local data
 storage/
 uploads/
+certificates/
 data/
+*.tsbuildinfo
 *.db
 *.db-*
 *.sqlite

@@ -17,6 +17,7 @@ services:
       start_period: 30s
 
   web:
+    image: myapp-web:latest
     build: .
     restart: unless-stopped
     ports:
@@ -25,6 +26,7 @@ services:
     environment:
       DATABASE_URL: mysql://${DB_USER}:${DB_PASSWORD}@db:3306/${DB_NAME}
       NODE_ENV: production
+      PORT: "3000"
     volumes:
       - media_data:/app/storage/uploads
     depends_on:

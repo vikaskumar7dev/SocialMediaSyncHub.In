@@ -9,17 +9,44 @@ jobs:
   deploy:
     runs-on: ubuntu-latest
     steps:
-      - name: Deploy over SSH
-        uses: appleboy/ssh-action@v1.2.0
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build Docker image
+        uses: docker/build-push-action@v6
         with:
-          host: ${{ secrets.VM_HOST }}
-          username: ${{ secrets.VM_USER }}
-          key: ${{ secrets.VM_SSH_KEY }}
-          command_timeout: 30m
-          script: |
-            set -e
+          context: .
+          load: true
+          tags: myapp-web:latest
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Deploy to VM over SSH
+        env:
+          VM_HOST: ${{ secrets.VM_HOST }}
+          VM_USER: ${{ secrets.VM_USER }}
+          VM_SSH_KEY: ${{ secrets.VM_SSH_KEY }}
+        run: |
+          set -euo pipefail
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$VM_SSH_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          trap 'rm -f ~/.ssh/deploy_key' EXIT
+
+          SSH_OPTS="-i ~/.ssh/deploy_key -o StrictHostKeyChecking=no -o ServerAliveInterval=30 -o ServerAliveCountMax=10"
+
+          echo "Transferring Docker image to VM..."
+          docker save myapp-web:latest | gzip -1 | ssh $SSH_OPTS "$VM_USER@$VM_HOST" "gunzip | docker load"
+
+          echo "Updating services and running migrations..."
+          ssh $SSH_OPTS "$VM_USER@$VM_HOST" bash -s <<'EOF'
+            set -euo pipefail
             cd /var/www/myapp
             git pull origin main
-            docker compose up -d --build
-            docker compose exec -T web npx prisma migrate deploy
+            docker compose up -d --no-build
+            docker compose exec -T web npx --no-install prisma migrate deploy
             docker image prune -f
+          EOF
