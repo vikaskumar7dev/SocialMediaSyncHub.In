@@ -30,9 +30,9 @@ yarn-debug.log*
 yarn-error.log*
 .pnpm-debug.log*
 
-# local env files
-.env*.local
-.env
+# env files (can opt-in for committing if needed)
+.env*
+!.env.example
 
 # vercel
 .vercel
@@ -40,9 +40,10 @@ yarn-error.log*
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+/src/generated/prisma
 
-# cache
-.cache
-.eslintcache
-.turbo
-.swc
+# uploaded media
+/storage
+
+# local HTTPS certificates (next dev --experimental-https)
+/certificates

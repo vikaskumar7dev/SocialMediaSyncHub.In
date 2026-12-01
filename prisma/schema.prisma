@@ -1,0 +1,332 @@
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "mysql"
+}
+
+enum Role {
+  USER
+  ADMIN
+}
+
+model User {
+  id            String    @id @default(cuid())
+  name          String    @db.VarChar(100)
+  email         String    @unique @db.VarChar(191)
+  passwordHash  String
+  role          Role      @default(USER)
+  lastLoginAt   DateTime?
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  sessions      Session[]
+  resetTokens   PasswordResetToken[]
+  metaConnections MetaConnection[]
+  socialAccounts  SocialAccount[]
+  posts           Post[]
+  activities      ActivityLog[]
+  media           Media[]
+  hashtagSets     HashtagSet[]
+  brands          Brand[]
+  accountGroups   AccountGroup[]
+
+  /// Admin users list (newest first).
+  @@index([createdAt])
+}
+
+model Session {
+  id         String   @id @default(cuid())
+  tokenHash  String   @unique @db.VarChar(64)
+  userId     String
+  userAgent  String?  @db.VarChar(255)
+  ipAddress  String?  @db.VarChar(45)
+  expiresAt  DateTime
+  createdAt  DateTime @default(now())
+
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+model PasswordResetToken {
+  id         String    @id @default(cuid())
+  tokenHash  String    @unique @db.VarChar(64)
+  userId     String
+  expiresAt  DateTime
+  usedAt     DateTime?
+  createdAt  DateTime  @default(now())
+
+  user       User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+// ───────────────────────── Social media (Meta) ─────────────────────────
+
+enum SocialPlatform {
+  FACEBOOK
+  INSTAGRAM
+  THREADS
+  YOUTUBE
+}
+
+enum ConnectionKind {
+  FACEBOOK
+  THREADS
+  /// Google account (YouTube channels)
+  GOOGLE
+  /// Instagram API with Instagram Login (no Facebook Page needed)
+  INSTAGRAM
+}
+
+enum PostType {
+  FEED
+  REEL
+  STORY
+}
+
+enum AccountStatus {
+  ACTIVE
+  EXPIRED
+  DISCONNECTED
+}
+
+enum PostStatus {
+  DRAFT
+  SCHEDULED
+  PUBLISHING
+  PUBLISHED
+  FAILED
+  CANCELLED
+  /// Published, then deleted on Facebook/Instagram outside SocialMediaSyncHub.
+  REMOVED
+}
+
+/// A Facebook login a platform user has connected. Each platform user owns their own.
+model MetaConnection {
+  id             String    @id @default(cuid())
+  userId         String
+  fbUserId       String    @db.VarChar(64)
+  fbUserName     String    @db.VarChar(191)
+  userTokenEnc   String    @db.Text
+  tokenExpiresAt DateTime?
+  scopes         String    @db.Text
+  /// FACEBOOK = Facebook Login (Pages, Instagram, Messenger, WhatsApp). THREADS = Threads login.
+  kind           ConnectionKind @default(FACEBOOK)
+  /// Google refresh token (encrypted); access tokens are short-lived.
+  refreshTokenEnc String?   @db.Text
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  user           User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  accounts       SocialAccount[]
+
+  @@unique([userId, fbUserId])
+  @@index([fbUserId])
+}
+
+/// A Facebook Page or Instagram professional account managed by a platform user.
+model SocialAccount {
+  id             String         @id @default(cuid())
+  userId         String
+  connectionId   String
+  platform       SocialPlatform
+  externalId     String         @db.VarChar(64)
+  /// For Instagram: the Facebook Page it is linked to.
+  pageId         String?        @db.VarChar(64)
+  name           String         @db.VarChar(191)
+  username       String?        @db.VarChar(191)
+  category       String?        @db.VarChar(191)
+  pictureUrl     String?        @db.Text
+  followers      Int?
+  mediaCount     Int?
+  /// Page access token (Instagram uses its linked Page's token). Encrypted.
+  accessTokenEnc String         @db.Text
+  status         AccountStatus  @default(ACTIVE)
+  brandId        String?
+  lastError      String?        @db.Text
+  lastSyncedAt   DateTime?
+  createdAt      DateTime       @default(now())
+  updatedAt      DateTime       @updatedAt
+
+  user           User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  connection     MetaConnection @relation(fields: [connectionId], references: [id], onDelete: Cascade)
+  brand          Brand?         @relation(fields: [brandId], references: [id], onDelete: SetNull)
+  posts          Post[]
+  activities     ActivityLog[]
+  groupMembers   AccountGroupMember[]
+
+  @@unique([userId, platform, externalId])
+  @@index([connectionId])
+  /// Brand filter and "active accounts" lists.
+  @@index([userId, brandId])
+  @@index([userId, status])
+}
+
+model Post {
+  id             String        @id @default(cuid())
+  userId         String
+  accountId      String
+  /// Posts created together from the composer share a batch id.
+  batchId        String        @db.VarChar(32)
+  message        String        @db.Text
+  link           String?       @db.Text
+  imageUrl       String?       @db.Text
+  status         PostStatus    @default(DRAFT)
+  scheduledAt    DateTime?
+  publishedAt    DateTime?
+  externalId     String?       @db.VarChar(128)
+  permalink      String?       @db.Text
+  error          String?       @db.Text
+  attempts       Int           @default(0)
+  postType       PostType      @default(FEED)
+  /// Advanced options: altText, firstComment, collaborators, shareToFeed, thumbOffset, audioName…
+  options        Json?
+  /// Last time we confirmed the published post still exists on the platform.
+  lastCheckedAt  DateTime?
+  removedAt      DateTime?
+  createdAt      DateTime      @default(now())
+  updatedAt      DateTime      @updatedAt
+
+  user           User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  account        SocialAccount @relation(fields: [accountId], references: [id], onDelete: Cascade)
+  /// Attached photos/videos in order (2+ = carousel / multi-photo post).
+  media          PostMedia[]
+
+  @@index([userId, status])
+  @@index([status, scheduledAt])
+  @@index([accountId])
+  @@index([status, lastCheckedAt])
+  /// Posts list (newest first, paginated), calendar ranges, "post you just created".
+  @@index([userId, createdAt])
+  @@index([userId, scheduledAt])
+  @@index([userId, publishedAt])
+  @@index([accountId, createdAt])
+  @@index([batchId])
+}
+
+model ActivityLog {
+  id         String         @id @default(cuid())
+  userId     String
+  accountId  String?
+  action     String         @db.VarChar(64)
+  detail     String?        @db.Text
+  success    Boolean        @default(true)
+  createdAt  DateTime       @default(now())
+
+  user       User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  account    SocialAccount? @relation(fields: [accountId], references: [id], onDelete: SetNull)
+
+  @@index([userId, createdAt])
+  /// "Errors only" filter and per-account history.
+  @@index([userId, success, createdAt])
+  @@index([accountId, createdAt])
+}
+
+enum MediaKind {
+  IMAGE
+  VIDEO
+}
+
+/// A file a user uploaded to attach to posts. Stored on disk under storage/uploads/<userId>/.
+model Media {
+  id           String    @id @default(cuid())
+  userId       String
+  kind         MediaKind
+  mime         String    @db.VarChar(64)
+  ext          String    @db.VarChar(8)
+  size         Int
+  width        Int?
+  height       Int?
+  /// Video duration in seconds.
+  duration     Float?
+  originalName String    @db.VarChar(255)
+  createdAt    DateTime  @default(now())
+
+  user         User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  posts        PostMedia[]
+
+  @@index([userId, createdAt])
+}
+
+model PostMedia {
+  postId   String
+  mediaId  String
+  position Int
+
+  post     Post   @relation(fields: [postId], references: [id], onDelete: Cascade)
+  media    Media  @relation(fields: [mediaId], references: [id], onDelete: Restrict)
+
+  @@id([postId, position])
+  @@index([mediaId])
+}
+
+/// Reusable hashtag groups for the composer.
+model HashtagSet {
+  id        String   @id @default(cuid())
+  userId    String
+  name      String   @db.VarChar(60)
+  tags      String   @db.Text
+  createdAt DateTime @default(now())
+
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, name])
+}
+
+/// Short-lived OAuth "state" kept server-side, so a provider can redirect back to a different
+/// host (e.g. a tunnel) than the one the user started on. Single use, 10 minutes.
+model OAuthState {
+  id        String   @id @default(cuid())
+  stateHash String   @unique @db.VarChar(64)
+  userId    String
+  provider  String   @db.VarChar(20)
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+
+  @@index([expiresAt])
+}
+
+/// A client/brand the user manages. Accounts can belong to one brand; the brand switcher filters every module.
+model Brand {
+  id        String   @id @default(cuid())
+  userId    String
+  name      String   @db.VarChar(80)
+  color     String   @default("#4F46E5") @db.VarChar(9)
+  createdAt DateTime @default(now())
+
+  user      User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  accounts  SocialAccount[]
+  groups    AccountGroup[]
+
+  @@unique([userId, name])
+}
+
+/// A named set of accounts (e.g. "All Instagram", "Launch team") to select together in the composer.
+model AccountGroup {
+  id        String   @id @default(cuid())
+  userId    String
+  brandId   String?
+  name      String   @db.VarChar(80)
+  createdAt DateTime @default(now())
+
+  user      User                 @relation(fields: [userId], references: [id], onDelete: Cascade)
+  brand     Brand?               @relation(fields: [brandId], references: [id], onDelete: SetNull)
+  members   AccountGroupMember[]
+
+  @@unique([userId, name])
+}
+
+model AccountGroupMember {
+  groupId   String
+  accountId String
+
+  group     AccountGroup  @relation(fields: [groupId], references: [id], onDelete: Cascade)
+  account   SocialAccount @relation(fields: [accountId], references: [id], onDelete: Cascade)
+
+  @@id([groupId, accountId])
+  @@index([accountId])
+}

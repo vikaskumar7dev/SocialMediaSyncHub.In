@@ -1,0 +1,16 @@
+@import "tailwindcss";
+
+/* Sidebar state lives on <html data-sidebar="expanded|collapsed|hidden"> (set before paint, see dashboard/shell.tsx). */
+@custom-variant sb-collapsed (&:where([data-sidebar="collapsed"] *));
+@custom-variant sb-hidden (&:where([data-sidebar="hidden"] *));
+
+@theme inline {
+  --font-sans: var(--font-geist-sans);
+  --font-mono: var(--font-geist-mono);
+}
+
+html,
+body {
+  background: var(--color-slate-50);
+  color: var(--color-slate-900);
+}
