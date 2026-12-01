@@ -15,12 +15,11 @@ jobs:
           host: ${{ secrets.VM_HOST }}
           username: ${{ secrets.VM_USER }}
           key: ${{ secrets.VM_SSH_KEY }}
+          command_timeout: 30m
           script: |
             set -e
             cd /var/www/myapp
             git pull origin main
             docker compose up -d --build
-            # Uncomment the line matching your ORM:
-            # docker compose exec -T web npx prisma migrate deploy
-            # docker compose exec -T web npx drizzle-kit push
+            docker compose exec -T web npx prisma migrate deploy
             docker image prune -f
