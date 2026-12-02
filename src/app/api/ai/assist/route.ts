@@ -20,5 +20,11 @@ export async function POST(req: NextRequest) {
   const built = buildPrompt(body);
   if ("error" in built) return NextResponse.json({ error: built.error }, { status: 400 });
 
-  return streamTextResponse({ ...built, userId: user.id, tag: `assist-${String(body.task)}`, signal: req.signal });
+  return streamTextResponse({
+    ...built,
+    userId: user.id,
+    tag: `assist-${String(body.task)}`,
+    signal: req.signal,
+    task: body.task === "reply" ? "replies" : "writing",
+  });
 }

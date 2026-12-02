@@ -8,7 +8,7 @@ const guestOnly = ["/login", "/register", "/forgot-password"];
 // Paths that may be reached through a public tunnel (Cloudflare adds a `cf-ray` header that
 // visitors can't remove). Everything else is local-only while a tunnel is running.
 const TUNNEL_ALLOWED = ["/api/threads/callback", "/api/instagram/callback"];
-const TUNNEL_ALLOWED_PREFIX = ["/api/public/media/"]; // signed, expiring media links for Instagram/Threads
+const TUNNEL_ALLOWED_PREFIX = ["/api/public/media/", "/api/automations/hook/"]; // signed, expiring media links for Instagram/Threads
 
 export function proxy(req: NextRequest) {
   const { pathname, search } = req.nextUrl;

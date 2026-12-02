@@ -24,7 +24,8 @@ export const sandboxConfigured = () => Boolean(process.env.VERCEL_OIDC_TOKEN || 
 
 let ready: Promise<Sandbox> | null = null;
 
-async function getSandbox() {
+/** The shared, persistent media sandbox (ffmpeg installed, drive mounted at /data). */
+export async function getSandbox() {
   if (!ready) {
     ready = (async () => {
       const drive = await Drive.getOrCreate({ name: DRIVE_NAME });

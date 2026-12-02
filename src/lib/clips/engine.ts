@@ -1,0 +1,457 @@
+import "server-only";
+import { prisma } from "@/lib/db";
+import { decrypt } from "@/lib/crypto";
+import { apiFetch } from "@/lib/http";
+import { createId } from "@/lib/ids";
+import { generateOnce } from "@/lib/ai";
+import { getSandbox } from "@/lib/media-sandbox";
+import { inspectUpload, readMediaAsBlob, saveMediaFile } from "@/lib/media";
+import { errorMessage } from "@/lib/meta/graph";
+import { UPLOAD_LIMITS, formatBytes } from "@/lib/meta/rules";
+import type { Prisma } from "@/generated/prisma/client";
+import { MAX_SOURCE_MINUTES, fmtTime, type Clip, type ClipOptions, type ClipSegment, type ClipStatus } from "./types";
+
+/**
+ * Long video → short clips. Stages (each a durable workflow step, see src/workflows/clip-video.ts):
+ *   1. prepare     download/copy the source into the media sandbox, probe it, extract compact audio
+ *   2. transcribe  speech-to-text with the user's Groq (free tier) or OpenAI key; timestamps per sentence
+ *   3. analyze     AI picks the most engaging, self-contained moments (or natural pauses when there's no transcript)
+ *   4. cut         ffmpeg cuts each clip, reframes it (9:16 etc.) and burns in captions; saved to the media library
+ * Video work happens inside the Vercel Sandbox, never on the app server.
+ */
+
+const workdir = (jobId: string) => `/vercel/sandbox/clips/${jobId}`;
+const CHUNK_SECONDS = 600; // audio chunks for transcription (~2.4 MB each at 32 kbps)
+
+async function update(jobId: string, data: { status?: ClipStatus; progress?: number; message?: string } & Record<string, unknown>) {
+  await prisma.clipJob.update({ where: { id: jobId }, data: data as Prisma.ClipJobUpdateInput });
+}
+
+async function sh(script: string, opts: { timeoutMs?: number; sudo?: boolean } = {}) {
+  const sbx = await getSandbox();
+  await sbx.extendTimeout(15 * 60_000).catch(() => undefined);
+  const r = await sbx.runCommand({ cmd: "bash", args: ["-c", script], sudo: opts.sudo, timeoutMs: opts.timeoutMs ?? 4 * 60_000 });
+  return { code: r.exitCode, out: (await r.stdout()).trim(), err: (await r.stderr()).trim() };
+}
+
+const q = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
+
+export async function failJob(jobId: string, error: string) {
+  await update(jobId, { status: "FAILED", error: error.slice(0, 1000), message: "Failed", finishedAt: new Date() });
+  await sh(`rm -rf ${q(workdir(jobId))}`).catch(() => undefined);
+}
+
+// ─── 1. Prepare ──────────────────────────────────────────────────────────
+
+export async function prepareSource(jobId: string): Promise<boolean> {
+  const job = await prisma.clipJob.findUniqueOrThrow({ where: { id: jobId } });
+  if (job.status === "FAILED" || job.status === "DONE") return false;
+  const dir = workdir(jobId);
+  try {
+    await update(jobId, { status: "DOWNLOADING", progress: 5, message: "Getting the video…" });
+    await sh(`mkdir -p ${q(dir)}`);
+    if (job.sourceMediaId) {
+      const media = await prisma.media.findFirst({ where: { id: job.sourceMediaId, userId: job.userId } });
+      if (!media) throw new Error("The uploaded video was deleted.");
+      const sbx = await getSandbox();
+      await sbx.writeFiles([{ path: `${dir}/source.${media.ext}`, content: Buffer.from(await (await readMediaAsBlob(media)).arrayBuffer()) }]);
+      await sh(`cd ${q(dir)} && mv source.* source.video`);
+    } else {
+      const url = job.sourceUrl ?? "";
+      if (!/^https?:\/\//i.test(url)) throw new Error("Enter a direct video link (http or https).");
+      // Runs inside the isolated sandbox. Size-capped; follows redirects; fails on HTTP errors.
+      const r = await sh(
+        `cd ${q(dir)} && curl -fsSL --max-time 230 --max-filesize ${500 * 1024 * 1024} -A 'SocialMediaSyncHub/1.0' -o source.video ${q(url)}`,
+        { timeoutMs: 240_000 },
+      );
+      if (r.code !== 0)
+        throw new Error(
+          r.err.includes("maximum file size")
+            ? "The video is larger than 500 MB."
+            : `Couldn't download the video (${r.err.split("\n").pop()?.slice(0, 160) || `curl exit ${r.code}`}).`,
+        );
+    }
+
+    const probe = await sh(`cd ${q(dir)} && ffprobe -v error -show_entries format=duration:stream=codec_type -of json source.video`);
+    let duration = 0;
+    let hasVideo = false;
+    let hasAudio = false;
+    try {
+      const j = JSON.parse(probe.out) as { format?: { duration?: string }; streams?: { codec_type?: string }[] };
+      duration = Number(j.format?.duration ?? 0);
+      hasVideo = !!j.streams?.some((s) => s.codec_type === "video");
+      hasAudio = !!j.streams?.some((s) => s.codec_type === "audio");
+    } catch {}
+    if (!hasVideo) throw new Error("That link isn't a video file. Use a direct link to an MP4/MOV/WebM file, or upload the video.");
+    if (duration < 10) throw new Error("The video is too short to clip.");
+    if (duration > MAX_SOURCE_MINUTES * 60) throw new Error(`The video is longer than ${MAX_SOURCE_MINUTES} minutes.`);
+
+    if (hasAudio) {
+      const a = await sh(
+        `cd ${q(dir)} && ffmpeg -hide_banner -loglevel error -y -i source.video -vn -ac 1 -ar 16000 -b:a 32k -f segment -segment_time ${CHUNK_SECONDS} -reset_timestamps 1 audio_%03d.mp3 && ls audio_*.mp3 | wc -l`,
+      );
+      if (a.code !== 0) throw new Error(`Couldn't read the audio: ${a.err.slice(-160)}`);
+    }
+    await update(jobId, { durationSec: duration, progress: 20, message: hasAudio ? "Video ready" : "Video ready (no audio track)" });
+    return true;
+  } catch (e) {
+    await failJob(jobId, errorMessage(e));
+    return false;
+  }
+}
+
+// ─── 2. Transcribe ───────────────────────────────────────────────────────
+
+async function transcriber(userId: string) {
+  const keys = await prisma.aiProviderKey.findMany({ where: { userId, provider: { in: ["groq", "openai"] } }, orderBy: { createdAt: "asc" } });
+  const key = keys.find((k) => k.provider === "groq") ?? keys.find((k) => k.provider === "openai");
+  if (!key) return null;
+  return key.provider === "groq"
+    ? {
+        url: "https://api.groq.com/openai/v1/audio/transcriptions",
+        models: ["whisper-large-v3-turbo", "whisper-large-v3"],
+        apiKey: decrypt(key.keyEnc),
+        name: `Groq (${key.name})`,
+      }
+    : { url: "https://api.openai.com/v1/audio/transcriptions", models: ["whisper-1"], apiKey: decrypt(key.keyEnc), name: `OpenAI (${key.name})` };
+}
+
+/**
+ * Whisper "hears" stock phrases in music, tones or silence ("Thank you.", "Thanks for watching!"). Drop segments
+ * it marks as probably not speech, and those filler phrases when they stretch over many seconds.
+ */
+const FILLER = /^(thank you\.?|thanks( for watching)?[.!]?|you|bye\.?|\.+|\[?(music|applause|silence)\]?|subtitles? by .*|♪+)$/i;
+function isHallucination(s: { start: number; end: number; no_speech_prob?: number; avg_logprob?: number }, text: string) {
+  if ((s.no_speech_prob ?? 0) > 0.6 && (s.avg_logprob ?? 0) < -0.5) return true;
+  if (FILLER.test(text) && s.end - s.start > 4) return true;
+  return false;
+}
+
+export async function transcribe(jobId: string): Promise<boolean> {
+  const job = await prisma.clipJob.findUniqueOrThrow({ where: { id: jobId } });
+  if (job.status === "FAILED" || job.status === "DONE") return false;
+  if (job.transcript) return true; // already done in an earlier attempt
+  try {
+    await update(jobId, { status: "TRANSCRIBING", progress: 25, message: "Transcribing speech…" });
+    const t = await transcriber(job.userId);
+    const list = await sh(`cd ${q(workdir(jobId))} && ls audio_*.mp3 2>/dev/null || true`);
+    const chunks = list.out.split("\n").filter(Boolean).sort();
+    if (!t || !chunks.length) {
+      await update(jobId, {
+        progress: 40,
+        message: !chunks.length
+          ? "No audio: clips will be cut at regular intervals"
+          : "No transcription key: clips will be cut at natural pauses, without captions",
+      });
+      return true;
+    }
+    const sbx = await getSandbox();
+    const segments: ClipSegment[] = [];
+    for (let i = 0; i < chunks.length; i++) {
+      const audio = await sbx.readFileToBuffer({ path: `${workdir(jobId)}/${chunks[i]}` });
+      if (!audio) throw new Error("Audio chunk missing.");
+      let lastErr = "";
+      let ok = false;
+      for (const model of t.models) {
+        const form = new FormData();
+        form.set("file", new Blob([new Uint8Array(audio)], { type: "audio/mpeg" }), chunks[i]);
+        form.set("model", model);
+        form.set("response_format", "verbose_json");
+        form.append("timestamp_granularities[]", "segment");
+        const res = await apiFetch("Transcription", t.url, { method: "POST", headers: { Authorization: `Bearer ${t.apiKey}` }, body: form }, "upload");
+        const body = (await res.json().catch(() => ({}))) as {
+          segments?: { start: number; end: number; text: string; no_speech_prob?: number; avg_logprob?: number }[];
+          error?: { message?: string };
+        };
+        if (res.ok) {
+          for (const s of body.segments ?? []) {
+            const text = s.text.trim();
+            if (!text || isHallucination(s, text)) continue;
+            segments.push({ start: s.start + i * CHUNK_SECONDS, end: s.end + i * CHUNK_SECONDS, text });
+          }
+          ok = true;
+          break;
+        }
+        lastErr = res.status === 401 ? "the API key was rejected" : (body.error?.message ?? `HTTP ${res.status}`);
+        if (res.status !== 404 && !/model/i.test(lastErr)) break; // only try the next model when this one doesn't exist
+      }
+      if (!ok) throw new Error(`Transcription with ${t.name} failed: ${lastErr.slice(0, 200)}`);
+      await update(jobId, { progress: 25 + Math.round(((i + 1) / chunks.length) * 20), message: `Transcribed ${i + 1}/${chunks.length}` });
+    }
+    await update(jobId, {
+      transcript: segments as unknown as Prisma.InputJsonValue,
+      progress: 45,
+      message: `Transcribed ${segments.length} sentences with ${t.name}`,
+    });
+    return true;
+  } catch (e) {
+    await failJob(jobId, errorMessage(e));
+    return false;
+  }
+}
+
+// ─── 3. Analyze ──────────────────────────────────────────────────────────
+
+/** Moves a time to the nearest segment boundary so clips start/end on whole sentences. */
+function snap(t: number, segs: ClipSegment[], edge: "start" | "end") {
+  let best = t;
+  let dist = Infinity;
+  for (const s of segs) {
+    const v = edge === "start" ? s.start : s.end;
+    const d = Math.abs(v - t);
+    if (d < dist) {
+      dist = d;
+      best = v;
+    }
+  }
+  return dist <= 8 ? best : t;
+}
+
+function normalize(clips: Partial<Clip>[], o: ClipOptions, duration: number, segs: ClipSegment[]): Clip[] {
+  const out: Clip[] = [];
+  for (const c of clips) {
+    let start = Math.max(0, Number(c.start));
+    let end = Math.min(duration, Number(c.end));
+    if (!Number.isFinite(start) || !Number.isFinite(end)) continue;
+    if (segs.length) {
+      start = snap(start, segs, "start");
+      end = snap(end, segs, "end");
+    }
+    if (end - start < o.minSeconds) end = Math.min(duration, start + o.minSeconds);
+    if (end - start > o.maxSeconds) end = start + o.maxSeconds;
+    if (end - start < Math.min(5, o.minSeconds)) continue;
+    if (out.some((x) => start < x.end && end > x.start)) continue; // no overlaps
+    out.push({
+      start: Math.round(start * 10) / 10,
+      end: Math.round(end * 10) / 10,
+      title: String(c.title ?? "").slice(0, 120) || `Clip ${out.length + 1}`,
+      hook: String(c.hook ?? "").slice(0, 300),
+      reason: String(c.reason ?? "").slice(0, 300),
+      score: Math.max(1, Math.min(100, Math.round(Number(c.score) || 50))),
+    });
+    if (out.length >= o.count) break;
+  }
+  return out.sort((a, b) => b.score - a.score);
+}
+
+/** Without a transcript: start clips right after natural pauses, spread across the video. */
+async function pauseBasedClips(jobId: string, o: ClipOptions, duration: number): Promise<Partial<Clip>[]> {
+  const r = await sh(
+    `cd ${q(workdir(jobId))} && ffmpeg -hide_banner -nostats -i source.video -vn -af silencedetect=noise=-30dB:d=0.5 -f null - 2>&1 | grep -o 'silence_end: [0-9.]*' | cut -d' ' -f2`,
+    { timeoutMs: 180_000 },
+  );
+  const pauses = r.out
+    .split("\n")
+    .map(Number)
+    .filter((n) => Number.isFinite(n) && n > 0);
+  const length = Math.min(o.maxSeconds, Math.max(o.minSeconds, Math.round((o.minSeconds + o.maxSeconds) / 2)));
+  const slot = duration / o.count;
+  return Array.from({ length: o.count }, (_, i) => {
+    const target = i * slot + Math.max(0, (slot - length) / 2);
+    // The pause nearest to this slot's target (within the slot), so each clip starts on a fresh sentence/beat.
+    const near = pauses
+      .filter((p) => p >= i * slot - length / 2 && p < Math.min((i + 1) * slot, duration - o.minSeconds))
+      .sort((a, b) => Math.abs(a - target) - Math.abs(b - target))[0];
+    const start = near ?? target;
+    return {
+      start,
+      end: Math.min(duration, start + length),
+      title: `Clip ${i + 1}`,
+      hook: "",
+      reason: near !== undefined ? "Starts after a natural pause" : "Evenly spaced",
+      score: 50,
+    };
+  });
+}
+
+export async function analyze(jobId: string): Promise<boolean> {
+  const job = await prisma.clipJob.findUniqueOrThrow({ where: { id: jobId } });
+  if (job.status === "FAILED" || job.status === "DONE") return false;
+  if (job.clips) return true;
+  const o = job.options as ClipOptions;
+  const duration = job.durationSec ?? 0;
+  const segs = (job.transcript as ClipSegment[] | null) ?? [];
+  try {
+    await update(jobId, { status: "ANALYZING", progress: 50, message: segs.length ? "AI is choosing the best moments…" : "Finding natural break points…" });
+    let picked: Partial<Clip>[] = [];
+    if (segs.length) {
+      // Compact transcript: one line per sentence with its start time, capped for the model's context.
+      let lines = segs.map((s) => `[${s.start.toFixed(1)}-${s.end.toFixed(1)}] ${s.text}`).join("\n");
+      if (lines.length > 60_000) lines = lines.slice(0, 60_000) + "\n[…transcript truncated…]";
+      const answer = await generateOnce({
+        task: "clips",
+        tag: "clips",
+        userId: job.userId,
+        maxOutputTokens: 2500,
+        system:
+          "You are a short-form video editor. You pick the most engaging, self-contained moments from a transcript for Reels/Shorts/TikTok. Reply with JSON only, no markdown, no commentary.",
+        prompt: `Video length: ${duration.toFixed(0)} seconds. Pick the ${o.count} best clips, each ${o.minSeconds}-${o.maxSeconds} seconds long, not overlapping.
+A good clip: starts with a strong hook in the first 3 seconds, makes sense on its own (no missing context), ends on a complete thought, and is emotional, funny, surprising, useful or quotable.${o.focus ? `\nThe creator wants: ${o.focus.slice(0, 300)}` : ""}
+Use the timestamps in seconds from the transcript; start and end on sentence boundaries.
+Return exactly: {"clips":[{"start":12.3,"end":48.0,"title":"short catchy title (max 8 words)","hook":"one-line caption to post with it","reason":"why it works","score":87}]} with score 1-100 (virality), best first.
+
+Transcript (seconds):
+${lines}`,
+      });
+      const json = answer.match(/\{[\s\S]*\}/)?.[0] ?? "{}";
+      try {
+        const parsed = JSON.parse(json) as { clips?: Partial<Clip>[] };
+        picked = parsed.clips ?? [];
+      } catch {
+        picked = [];
+      }
+      if (!picked.length) console.warn(`[clips] AI answer had no usable clips: ${answer.slice(0, 400)}`);
+    }
+    let clips = normalize(picked, o, duration, segs);
+    if (clips.length < Math.min(o.count, Math.floor(duration / o.minSeconds))) {
+      // AI returned too few/invalid clips (or no transcript): fill with pause-based picks.
+      const extra = normalize([...clips, ...(await pauseBasedClips(jobId, o, duration))], o, duration, segs);
+      clips = extra;
+    }
+    if (!clips.length) throw new Error("Couldn't find any clips in this video.");
+    await update(jobId, { clips: clips as unknown as Prisma.InputJsonValue, progress: 60, message: `Found ${clips.length} clips` });
+    return true;
+  } catch (e) {
+    await failJob(jobId, errorMessage(e));
+    return false;
+  }
+}
+
+// ─── 4. Cut ──────────────────────────────────────────────────────────────
+
+const srtTime = (s: number) => {
+  const ms = Math.max(0, Math.round(s * 1000));
+  const h = Math.floor(ms / 3_600_000);
+  const m = Math.floor((ms % 3_600_000) / 60_000);
+  const sec = Math.floor((ms % 60_000) / 1000);
+  return `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}:${String(sec).padStart(2, "0")},${String(ms % 1000).padStart(3, "0")}`;
+};
+
+/** Captions for a clip: transcript sentences, re-timed and split into short 2-line chunks. */
+function clipSrt(segs: ClipSegment[], start: number, end: number) {
+  const cues: string[] = [];
+  for (const s of segs) {
+    if (s.end <= start || s.start >= end) continue;
+    const words = s.text.split(/\s+/).filter(Boolean);
+    const groups: string[][] = [];
+    for (let i = 0; i < words.length; i += 6) groups.push(words.slice(i, i + 6));
+    const a = Math.max(s.start, start);
+    const b = Math.min(s.end, end);
+    const step = (b - a) / Math.max(1, groups.length);
+    groups.forEach((g, i) => cues.push(`${cues.length + 1}\n${srtTime(a - start + i * step)} --> ${srtTime(a - start + (i + 1) * step)}\n${g.join(" ")}\n`));
+  }
+  return cues.join("\n");
+}
+
+const ASPECT_FILTER: Record<string, string> = {
+  // setsar=1 keeps square pixels, so players show exactly 1080x1920 (not a stretched 1077x1920).
+  "9:16": "crop='if(gt(iw/ih,9/16),ih*9/16,iw)':'if(gt(iw/ih,9/16),ih,iw*16/9)',scale=1080:1920,setsar=1",
+  "1:1": "crop='min(iw,ih)':'min(iw,ih)',scale=1080:1080,setsar=1",
+  "16:9": "crop='if(gt(iw/ih,16/9),ih*16/9,iw)':'if(gt(iw/ih,16/9),ih,iw*9/16)',scale=1920:1080,setsar=1",
+  original: "scale='if(gt(iw,ih),min(1920,iw),-2)':'if(gt(iw,ih),-2,min(1920,ih))',setsar=1",
+};
+
+export async function cutClip(jobId: string, index: number): Promise<boolean> {
+  const job = await prisma.clipJob.findUniqueOrThrow({ where: { id: jobId } });
+  if (job.status === "FAILED" || job.status === "DONE") return false;
+  const clips = (job.clips as Clip[] | null) ?? [];
+  const c = clips[index];
+  if (!c || c.mediaId) return true; // done already
+  const o = job.options as ClipOptions;
+  const segs = (job.transcript as ClipSegment[] | null) ?? [];
+  const dir = workdir(jobId);
+  try {
+    await update(jobId, {
+      status: "CUTTING",
+      progress: 60 + Math.round((index / clips.length) * 38),
+      message: `Cutting clip ${index + 1} of ${clips.length}…`,
+    });
+    const sbx = await getSandbox();
+    let vf = ASPECT_FILTER[o.aspect] ?? ASPECT_FILTER["9:16"];
+    const srt = o.captions && segs.length ? clipSrt(segs, c.start, c.end) : "";
+    if (srt) {
+      await sbx.writeFiles([{ path: `${dir}/clip${index}.srt`, content: Buffer.from(srt) }]);
+      const size = o.aspect === "16:9" || o.aspect === "original" ? 18 : 13;
+      vf += `,subtitles=clip${index}.srt:force_style='FontName=DejaVu Sans,FontSize=${size},Bold=1,PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,BorderStyle=1,Outline=2,Shadow=0,Alignment=2,MarginV=${o.aspect === "9:16" ? 90 : 40}'`;
+    }
+    const r = await sh(
+      `cd ${q(dir)} && ffmpeg -hide_banner -loglevel error -y -ss ${c.start} -to ${c.end} -i source.video -vf ${q(vf)} -c:v libx264 -preset veryfast -crf 23 -pix_fmt yuv420p -c:a aac -b:a 128k -movflags +faststart clip${index}.mp4`,
+      { timeoutMs: 280_000 },
+    );
+    if (r.code !== 0) throw new Error(r.err.split("\n").slice(-2).join(" ").slice(0, 200) || "ffmpeg failed");
+    const data = await sbx.readFileToBuffer({ path: `${dir}/clip${index}.mp4` });
+    if (!data?.length) throw new Error("The clip came out empty.");
+    const info = inspectUpload(data);
+    if (!info.ok) throw new Error(info.error);
+    const used = await prisma.media.aggregate({ where: { userId: job.userId }, _sum: { size: true } });
+    if ((used._sum.size ?? 0) + data.length > UPLOAD_LIMITS.userQuotaBytes)
+      throw new Error(`Storage limit reached (${formatBytes(UPLOAD_LIMITS.userQuotaBytes)}).`);
+    const id = createId();
+    await saveMediaFile(job.userId, id, info.ext, data, info.mime);
+    await prisma.media.create({
+      data: {
+        id,
+        userId: job.userId,
+        kind: info.kind,
+        mime: info.mime,
+        ext: info.ext,
+        size: data.length,
+        width: info.width,
+        height: info.height,
+        duration: info.duration,
+        originalName: `${
+          c.title
+            .replace(/[^\w\- ]+/g, "")
+            .trim()
+            .slice(0, 60) || `clip-${index + 1}`
+        }.mp4`,
+      },
+    });
+    clips[index] = { ...c, mediaId: id };
+  } catch (e) {
+    clips[index] = { ...c, error: errorMessage(e) };
+  }
+  // Re-read before writing so parallel updates to other clips aren't lost.
+  const fresh = await prisma.clipJob.findUniqueOrThrow({ where: { id: jobId } });
+  const list = (fresh.clips as Clip[] | null) ?? clips;
+  list[index] = clips[index];
+  await update(jobId, { clips: list as unknown as Prisma.InputJsonValue });
+  return true;
+}
+
+export async function finishJob(jobId: string) {
+  const job = await prisma.clipJob.findUniqueOrThrow({ where: { id: jobId } });
+  if (job.status === "FAILED" || job.status === "DONE") return;
+  const clips = (job.clips as Clip[] | null) ?? [];
+  const made = clips.filter((c) => c.mediaId).length;
+  await sh(`rm -rf ${q(workdir(jobId))}`).catch(() => undefined);
+  if (!made) return failJob(jobId, clips.find((c) => c.error)?.error ?? "No clips could be cut.");
+  await update(jobId, {
+    status: "DONE",
+    progress: 100,
+    message: `${made} clip${made === 1 ? "" : "s"} ready${made < clips.length ? ` (${clips.length - made} failed)` : ""}`,
+    finishedAt: new Date(),
+  });
+}
+
+export const clipCount = async (jobId: string) => (((await prisma.clipJob.findUnique({ where: { id: jobId } }))?.clips as Clip[] | null) ?? []).length;
+
+// ─── Starting ────────────────────────────────────────────────────────────
+
+export async function startClipJob(jobId: string) {
+  try {
+    const [{ start }, { clipVideoWorkflow }] = await Promise.all([import("workflow/api"), import("@/workflows/clip-video")]);
+    const run = await start(clipVideoWorkflow, [jobId]);
+    await prisma.clipJob.update({ where: { id: jobId }, data: { workflowRunId: run.runId } });
+  } catch (e) {
+    console.warn("[clips] workflow unavailable, running inline:", errorMessage(e));
+    void (async () => {
+      if (!(await prepareSource(jobId)) || !(await transcribe(jobId)) || !(await analyze(jobId))) return;
+      const n = await clipCount(jobId);
+      for (let i = 0; i < n; i++) await cutClip(jobId, i);
+      await finishJob(jobId);
+    })();
+  }
+}
+
+export { fmtTime };

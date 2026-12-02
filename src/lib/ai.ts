@@ -1,6 +1,8 @@
 import "server-only";
 import { NextResponse } from "next/server";
-import { streamText } from "ai";
+import { generateText, streamText } from "ai";
+import { resolveModel, withBrandVoice, type ResolvedModel } from "./ai-models";
+import type { AiTask as ModelTask } from "./ai-catalog";
 
 /**
  * AI helpers on Vercel AI Gateway (AI_GATEWAY_API_KEY + AI_GATEWAY_MODEL in .env).
@@ -10,12 +12,7 @@ import { streamText } from "ai";
  */
 
 export const AI_MODEL = process.env.AI_GATEWAY_MODEL || "nvidia/nemotron-3.5-lightning-free";
-// Tried in order when the main model errors (e.g. the free Nemotron endpoint is over capacity). All free-tier.
-// Set AI_GATEWAY_FALLBACK_MODELS="" to turn fallbacks off.
-const AI_FALLBACKS = (process.env.AI_GATEWAY_FALLBACK_MODELS ?? "alibaba/qwen3.7-flash,openai/gpt-oss-120b")
-  .split(",")
-  .map((s) => s.trim())
-  .filter((s) => s && s !== AI_MODEL);
+// Fallback models for built-in requests are set in ./ai-models (AI_GATEWAY_FALLBACK_MODELS).
 // On Vercel the gateway authenticates with the deployment's OIDC token automatically (it isn't an env var at runtime).
 export const aiConfigured = () => Boolean(process.env.AI_GATEWAY_API_KEY || process.env.VERCEL_OIDC_TOKEN || process.env.VERCEL === "1");
 
@@ -157,18 +154,19 @@ export async function streamTextResponse(opts: {
   tag: string;
   signal?: AbortSignal;
   maxOutputTokens?: number;
+  /** Which of the user's model choices to use (defaults to "writing"). */
+  task?: ModelTask;
+  /** Explicit model reference (playground). */
+  modelRef?: string;
 }) {
+  const m = await resolveModel(opts.userId, opts.task ?? "writing", opts.modelRef);
   const result = streamText({
-    model: AI_MODEL,
-    system: opts.system,
+    ...modelCallOptions(m, opts.tag),
+    system: withBrandVoice(opts.system ?? "", m.brandVoice) || undefined,
     prompt: opts.prompt,
     abortSignal: opts.signal,
-    maxOutputTokens: opts.maxOutputTokens ?? 1200,
-    // Copywriting doesn't need hidden "thinking". With reasoning on, Nemotron spent the whole token budget
-    // thinking and returned no text after ~12s; with "none" the first words arrive in under a second.
-    reasoning: (process.env.AI_REASONING as "none" | "minimal" | "low" | "medium" | "high" | undefined) || "none",
-    onError: ({ error }) => console.warn("[ai-gateway]", gatewayMessage(error)),
-    providerOptions: { gateway: { user: opts.userId, tags: ["smsh", opts.tag], ...(AI_FALLBACKS.length ? { models: AI_FALLBACKS } : {}) } },
+    maxOutputTokens: m.builtin ? (opts.maxOutputTokens ?? 1200) : Math.max(opts.maxOutputTokens ?? 1200, 4000),
+    onError: ({ error }) => console.warn("[ai]", gatewayMessage(error)),
   });
 
   const parts = result.fullStream[Symbol.asyncIterator]();
@@ -211,6 +209,43 @@ export async function streamTextResponse(opts: {
   });
 
   return new Response(stream, {
-    headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store", "X-AI-Model": AI_MODEL },
+    headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store", "X-AI-Model": m.label.replace(/[^ -~]/g, "") },
   });
+}
+
+/**
+ * Settings shared by streaming and one-shot calls. Built-in gateway models skip hidden "thinking" (with it on,
+ * Nemotron spent its whole budget thinking and returned nothing) and get free fallbacks; the user's own models
+ * keep their provider defaults.
+ */
+function modelCallOptions(m: ResolvedModel, tag: string) {
+  return {
+    model: m.model,
+    temperature: m.temperature,
+    ...(m.builtin
+      ? {
+          reasoning: (process.env.AI_REASONING as "none" | "minimal" | "low" | "medium" | "high" | undefined) || ("none" as const),
+          providerOptions: { gateway: { ...(m.providerOptions?.gateway ?? {}), tags: ["smsh", tag] } } as NonNullable<
+            Parameters<typeof generateText>[0]["providerOptions"]
+          >,
+        }
+      : {}),
+  };
+}
+
+/** One-shot (non-streaming) generation for background jobs such as automations and clip finding. */
+export async function generateOnce(opts: { system: string; prompt: string; userId: string; tag: string; maxOutputTokens?: number; task?: ModelTask }) {
+  const m = await resolveModel(opts.userId, opts.task ?? "writing");
+  if (m.builtin && !aiConfigured()) throw new Error("AI isn't set up (AI_GATEWAY_API_KEY is missing). Connect your own AI key under AI → Models & keys.");
+  const r = await generateText({
+    ...modelCallOptions(m, opts.tag),
+    system: withBrandVoice(opts.system, m.brandVoice),
+    prompt: opts.prompt,
+    maxOutputTokens: m.builtin ? (opts.maxOutputTokens ?? 900) : Math.max(opts.maxOutputTokens ?? 900, 4000),
+  }).catch((e) => {
+    throw new Error(`${gatewayMessage(e)} (model: ${m.label})`);
+  });
+  const text = r.text.trim().replace(/^["“]([sS]*)["”]$/, "$1");
+  if (!text) throw new Error(`The AI returned an empty answer (model: ${m.label}).`);
+  return text;
 }

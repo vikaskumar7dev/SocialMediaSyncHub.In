@@ -18,7 +18,6 @@ type Mode = "expanded" | "collapsed" | "hidden";
 const KEY = "smsh:sidebar";
 const MODES: Mode[] = ["expanded", "collapsed", "hidden"];
 
-
 const listeners = new Set<() => void>();
 const readMode = (): Mode => {
   const m = typeof document !== "undefined" ? document.documentElement.dataset.sidebar : undefined;
@@ -38,6 +37,12 @@ const subscribe = (cb: () => void) => {
 
 // Header title for the current page.
 const TITLES: [string, string][] = [
+  ["/dashboard/clips", "Clips"],
+  ["/dashboard/ai", "AI models & keys"],
+  ["/dashboard/automations/runs", "Run history"],
+  ["/dashboard/automations/connectors", "Connectors"],
+  ["/dashboard/automations/new", "New automation"],
+  ["/dashboard/automations", "Automations"],
   ["/dashboard/social/compose", "Create post"],
   ["/dashboard/social/calendar", "Calendar"],
   ["/dashboard/social/posts", "Posts"],
@@ -98,7 +103,14 @@ export function Shell({ sidebar, user, children }: { sidebar: ReactNode; user: R
   return (
     <div className="flex min-h-full flex-1 bg-slate-50">
       {/* Mobile backdrop */}
-      {drawer && <button type="button" aria-label="Close menu" onClick={() => setDrawer(false)} className="fixed inset-0 z-40 bg-slate-900/30 backdrop-blur-[1px] md:hidden" />}
+      {drawer && (
+        <button
+          type="button"
+          aria-label="Close menu"
+          onClick={() => setDrawer(false)}
+          className="fixed inset-0 z-40 bg-slate-900/30 backdrop-blur-[1px] md:hidden"
+        />
+      )}
 
       <aside
         aria-label="Sidebar"
@@ -114,7 +126,12 @@ export function Shell({ sidebar, user, children }: { sidebar: ReactNode; user: R
             </span>
             <LogoMark className="hidden h-7 w-7 md:sb-collapsed:block" />
           </Link>
-          <button type="button" onClick={() => setDrawer(false)} aria-label="Close menu" className="ml-auto rounded-md p-1 text-slate-500 hover:bg-slate-100 md:hidden">
+          <button
+            type="button"
+            onClick={() => setDrawer(false)}
+            aria-label="Close menu"
+            className="ml-auto rounded-md p-1 text-slate-500 hover:bg-slate-100 md:hidden"
+          >
             <Icon d="M6 6l12 12M18 6 6 18" />
           </button>
         </div>
@@ -161,7 +178,11 @@ export function Shell({ sidebar, user, children }: { sidebar: ReactNode; user: R
             <Link href="/dashboard/social/inbox" title="Inbox" className="rounded-md p-1.5 text-slate-600 hover:bg-slate-100 hover:text-slate-900">
               <Icon d="M4 5h16v11H8l-4 4V5Zm4 5h8M8 13h5" />
             </Link>
-            <Link href="/dashboard/social/calendar" title="Calendar" className="hidden rounded-md p-1.5 text-slate-600 hover:bg-slate-100 hover:text-slate-900 sm:block">
+            <Link
+              href="/dashboard/social/calendar"
+              title="Calendar"
+              className="hidden rounded-md p-1.5 text-slate-600 hover:bg-slate-100 hover:text-slate-900 sm:block"
+            >
               <Icon d="M4 6h16v14H4zM4 10h16M8 3v4M16 3v4" />
             </Link>
             <span className="mx-1 hidden h-5 w-px bg-slate-200 sm:block" />

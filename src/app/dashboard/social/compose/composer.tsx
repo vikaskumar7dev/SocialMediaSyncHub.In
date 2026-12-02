@@ -54,6 +54,8 @@ export function Composer({
   hashtagSets: initialSets,
   groups = [],
   initialAt,
+  initialMediaIds = [],
+  initialMessage = "",
 }: {
   accounts: Account[];
   recentMedia: UploadedMedia[];
@@ -62,6 +64,9 @@ export function Composer({
   groups?: GroupOption[];
   /** ISO time from the calendar ("click a slot to schedule"). */
   initialAt?: string;
+  /** Pre-attached uploads (e.g. "Create post" from Clips). */
+  initialMediaIds?: string[];
+  initialMessage?: string;
 }) {
   const [state, action] = useActionState(createPost, undefined);
   const f = state?.fields;
@@ -69,7 +74,7 @@ export function Composer({
 
   const [selected, setSelected] = useState<string[]>(f?.accountIds ? f.accountIds.split(",").filter(Boolean) : accounts.length === 1 ? [accounts[0].id] : []);
   const [postType, setPostType] = useState<PostType>((f?.postType as PostType) ?? "FEED");
-  const [message, setMessage] = useState(f?.message ?? "");
+  const [message, setMessage] = useState(f?.message ?? initialMessage);
   const [overrides, setOverrides] = useState<Record<Platform, string>>({
     FACEBOOK: f?.message_FACEBOOK ?? "",
     INSTAGRAM: f?.message_INSTAGRAM ?? "",
@@ -81,7 +86,7 @@ export function Composer({
   const [link, setLink] = useState(f?.link ?? "");
   const [source, setSource] = useState<"upload" | "url">(f?.imageUrl ? "url" : "upload");
   const [media, setMedia] = useState<UploadedMedia[]>(
-    (f?.mediaIds ?? "")
+    (f?.mediaIds ?? initialMediaIds.join(","))
       .split(",")
       .map((id) => recentMedia.find((m) => m.id === id))
       .filter((m): m is UploadedMedia => !!m),

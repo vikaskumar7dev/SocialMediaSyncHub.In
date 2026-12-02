@@ -616,6 +616,7 @@ export async function markPublished(postId: string, warning: string | null) {
     action: ACTIONS.POST_PUBLISH,
     detail: `${post.postType !== "FEED" ? `[${post.postType.toLowerCase()}] ` : ""}${post.message.slice(0, 130) || `${post._count.media} media item(s)`}`,
   });
+  await emitPostEvent(postId, "post.published");
 }
 
 /** Or: mark the post failed and log why. */
@@ -624,6 +625,18 @@ export async function markFailed(postId: string, error: string) {
   if (!post || post.status === "PUBLISHED" || post.status === "CANCELLED") return;
   await prisma.post.update({ where: { id: postId }, data: { status: "FAILED", error } });
   await logActivity({ userId: post.userId, accountId: post.accountId, action: ACTIONS.POST_PUBLISH, detail: error, success: false });
+  await emitPostEvent(postId, "post.failed");
+}
+
+/** Tells event-triggered automations about a published/failed post. Never blocks or breaks publishing. */
+async function emitPostEvent(postId: string, event: "post.published" | "post.failed") {
+  try {
+    const { fireEvent, postEventData } = await import("@/lib/automation/engine");
+    const ev = await postEventData(postId);
+    if (ev) await fireEvent(ev.userId, event, ev.data, ev.sourceAutomationId);
+  } catch (e) {
+    console.warn("[automation] event", event, errorMessage(e));
+  }
 }
 
 /** Publishes a stored Post now, in one go. Marks it PUBLISHED or FAILED and logs the activity. */

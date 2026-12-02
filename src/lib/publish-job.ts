@@ -11,6 +11,8 @@ const CHECK_EVERY_MS = 10 * 60 * 1000;
  */
 export async function runPublishJob() {
   const result = await processDuePosts();
+  // Scheduled automations (locally every minute; on Vercel each time the cron schedule fires).
+  const automations = await import("@/lib/automation/engine").then((m) => m.processDueAutomations()).catch(() => ({ started: 0 }));
 
   // Every 10 minutes, confirm a batch of published posts still exist and refresh expiring tokens.
   let check: Awaited<ReturnType<typeof checkPublishedPosts>> | null = null;
@@ -22,5 +24,5 @@ export async function runPublishJob() {
     await refreshInstagramTokens().catch(() => undefined);
   }
 
-  return { ...result, check };
+  return { ...result, automations, check };
 }

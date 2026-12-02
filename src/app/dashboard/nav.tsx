@@ -20,6 +20,10 @@ const icons = {
   tag: "M3 12V4h8l10 10-8 8L3 12Zm5-4h.01",
   play: "M4 6a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6Zm6 3 5 3-5 3V9Z",
   plug: "M9 3v5M15 3v5M6 8h12v3a6 6 0 0 1-12 0V8Zm6 9v4",
+  bolt: "M13 2 4 14h7l-1 8 9-12h-7l1-8Z",
+  scissors: "M6 9a3 3 0 1 0 0-6 3 3 0 0 0 0 6Zm0 12a3 3 0 1 0 0-6 3 3 0 0 0 0 6ZM8.1 7.9 20 20M8.1 16.1 20 4",
+  sparkle: "M12 3l1.9 5.6L19.5 10l-5.6 1.9L12 17.5l-1.9-5.6L4.5 10l5.6-1.4L12 3Zm7 12 .8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8L19 15Z",
+  clock: "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18Zm0-13v4l3 2",
 };
 
 export type NavItem = {
@@ -104,7 +108,9 @@ export function Nav({ groups }: { groups: NavGroup[] }) {
                   </svg>
                   <span className="truncate md:sb-collapsed:sr-only">{item.label}</span>
                   {item.badge && (
-                    <span className="ml-auto rounded-full bg-indigo-100 px-1.5 text-[10px] font-semibold text-indigo-700 md:sb-collapsed:hidden">{item.badge}</span>
+                    <span className="ml-auto rounded-full bg-indigo-100 px-1.5 text-[10px] font-semibold text-indigo-700 md:sb-collapsed:hidden">
+                      {item.badge}
+                    </span>
                   )}
                 </Link>
               );

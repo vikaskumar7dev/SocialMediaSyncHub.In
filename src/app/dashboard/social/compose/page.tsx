@@ -34,9 +34,15 @@ async function ComposeLoader({ searchParams }: { searchParams: PageProps<"/dashb
   const user = await requireUser();
   const sp = await searchParams;
   const at = typeof sp.at === "string" ? sp.at : undefined;
+  // Pre-attach uploads and text, e.g. from Clips ("?media=id1,id2&text=…").
+  const initialMediaIds = (typeof sp.media === "string" ? sp.media : "")
+    .split(",")
+    .filter((x) => /^[w-]{1,64}$/.test(x))
+    .slice(0, 10);
+  const initialMessage = typeof sp.text === "string" ? sp.text.slice(0, 5000) : "";
 
   const active = await getActiveBrand(user.id);
-  const [accounts, recentMedia, hashtagSets, groups] = await Promise.all([
+  const [accounts, recentMedia, hashtagSets, groups, pinned] = await Promise.all([
     prisma.socialAccount.findMany({
       where: { ...(await accountScope(user.id)), status: "ACTIVE" },
       orderBy: [{ platform: "asc" }, { name: "asc" }],
@@ -54,6 +60,7 @@ async function ComposeLoader({ searchParams }: { searchParams: PageProps<"/dashb
       orderBy: [{ createdAt: "desc" }, { id: "desc" }],
       take: 30,
     }),
+
     prisma.hashtagSet.findMany({
       where: { userId: user.id },
       orderBy: { name: "asc" },
@@ -72,7 +79,9 @@ async function ComposeLoader({ searchParams }: { searchParams: PageProps<"/dashb
         members: { select: { accountId: true } },
       },
     }),
+    initialMediaIds.length ? prisma.media.findMany({ where: { userId: user.id, id: { in: initialMediaIds } } }) : Promise.resolve([]),
   ]);
+  const library = [...pinned.filter((p) => !recentMedia.some((m) => m.id === p.id)), ...recentMedia];
 
   if (!accounts.length) {
     return (
@@ -91,7 +100,9 @@ async function ComposeLoader({ searchParams }: { searchParams: PageProps<"/dashb
   return (
     <Composer
       accounts={accounts}
-      recentMedia={recentMedia.map(serializeMedia)}
+      recentMedia={library.map(serializeMedia)}
+      initialMediaIds={initialMediaIds.filter((id) => library.some((m) => m.id === id))}
+      initialMessage={initialMessage}
       hashtagSets={hashtagSets}
       initialAt={at}
       groups={groups.map((g) => ({

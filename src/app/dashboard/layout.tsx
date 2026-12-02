@@ -92,6 +92,23 @@ async function SideNav() {
       items: [{ href: "/dashboard/social/inbox", label: "Inbox", icon: "chat" }],
     },
     {
+      id: "ai",
+      label: "AI studio",
+      items: [
+        { href: "/dashboard/clips", label: "Clips", icon: "scissors" },
+        { href: "/dashboard/ai", label: "Models & keys", icon: "sparkle" },
+      ],
+    },
+    {
+      id: "automate",
+      label: "Automate",
+      items: [
+        { href: "/dashboard/automations", label: "Automations", icon: "bolt", exact: true },
+        { href: "/dashboard/automations/runs", label: "Run history", icon: "clock" },
+        { href: "/dashboard/automations/connectors", label: "Connectors", icon: "plug" },
+      ],
+    },
+    {
       id: "analyze",
       label: "Analyze",
       items: [
