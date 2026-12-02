@@ -1,9 +1,8 @@
 import "server-only";
 import { apiFetch } from "@/lib/http";
-import { openAsBlob } from "node:fs";
 import { prisma } from "@/lib/db";
 import { decrypt } from "@/lib/crypto";
-import { mediaPath } from "@/lib/media";
+import { readMediaAsBlob } from "@/lib/media";
 import { graph, errorMessage, isNotFound, isPossiblyMissing, MetaApiError } from "./graph";
 import { getOwnedAccount, recordAccountError, type OwnedAccount } from "./accounts";
 import { ACTIONS, logActivity } from "./activity";
@@ -43,11 +42,7 @@ type Result = {
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 async function mediaBlob(m: StoredMedia) {
-  try {
-    return await openAsBlob(mediaPath(m.userId, m.id, m.ext), { type: m.mime });
-  } catch {
-    throw new Error(`The uploaded file "${m.originalName}" is missing from storage. Upload it again.`);
-  }
+  return readMediaAsBlob(m);
 }
 
 async function permalinkFor(id: string, token: string, field: "permalink_url" | "permalink") {

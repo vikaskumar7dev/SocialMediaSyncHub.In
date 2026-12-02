@@ -1,9 +1,19 @@
 "use client";
 
 import { useRef, useState } from "react";
+import { uploadPresigned } from "@vercel/blob/client";
 
 /** How many uploads the composer page preloads (keep in sync with compose/page.tsx). */
 const RECENT_PAGE = 30;
+/** Files larger than 4 MB bypass the Vercel Serverless 4.5 MB body limit via direct Blob upload. */
+const SERVER_UPLOAD_MAX = 4 * 1024 * 1024;
+const MIME_TO_EXT: Record<string, string> = {
+  "image/jpeg": "jpg",
+  "image/png": "png",
+  "image/gif": "gif",
+  "video/mp4": "mp4",
+  "video/quicktime": "mov",
+};
 import { CAROUSEL_MAX, UPLOAD_LIMITS, formatBytes } from "@/lib/meta/rules";
 
 export type UploadedMedia = {
@@ -48,26 +58,28 @@ function probe(file: File): Promise<{ width?: number; height?: number; duration?
   });
 }
 
-async function clientCheck(file: File): Promise<string | null> {
+type ProbeMeta = { width?: number; height?: number; duration?: number };
+
+async function clientCheck(file: File): Promise<{ error: string | null; meta?: ProbeMeta }> {
   const isImage = UPLOAD_LIMITS.imageMimes.includes(file.type);
   const isVideo = UPLOAD_LIMITS.videoMimes.includes(file.type);
-  if (!isImage && !isVideo) return `${file.name}: unsupported file. Use JPEG, PNG or GIF images, or MP4/MOV videos.`;
+  if (!isImage && !isVideo) return { error: `${file.name}: unsupported file. Use JPEG, PNG or GIF images, or MP4/MOV videos.` };
   if (isImage && file.size > UPLOAD_LIMITS.imageMaxBytes)
-    return `${file.name} is ${formatBytes(file.size)}; images can be at most ${formatBytes(UPLOAD_LIMITS.imageMaxBytes)}.`;
+    return { error: `${file.name} is ${formatBytes(file.size)}; images can be at most ${formatBytes(UPLOAD_LIMITS.imageMaxBytes)}.` };
   if (isVideo && file.size > UPLOAD_LIMITS.videoMaxBytes)
-    return `${file.name} is ${formatBytes(file.size)}; videos can be at most ${formatBytes(UPLOAD_LIMITS.videoMaxBytes)}.`;
+    return { error: `${file.name} is ${formatBytes(file.size)}; videos can be at most ${formatBytes(UPLOAD_LIMITS.videoMaxBytes)}.` };
   const meta = await probe(file);
   if (isImage) {
-    if (!meta.width || !meta.height) return `${file.name} can't be read. It may be damaged.`;
+    if (!meta.width || !meta.height) return { error: `${file.name} can't be read. It may be damaged.` };
     if (meta.width < UPLOAD_LIMITS.imageMinSide || meta.height < UPLOAD_LIMITS.imageMinSide) {
-      return `${file.name} is ${meta.width}×${meta.height}px; images must be at least ${UPLOAD_LIMITS.imageMinSide}px on each side.`;
+      return { error: `${file.name} is ${meta.width}×${meta.height}px; images must be at least ${UPLOAD_LIMITS.imageMinSide}px on each side.` };
     }
   }
-  if (isVideo && meta.duration !== undefined && !(meta.duration > 0)) return `${file.name} can't be played. It may be damaged.`;
-  return null;
+  if (isVideo && meta.duration !== undefined && !(meta.duration > 0)) return { error: `${file.name} can't be played. It may be damaged.` };
+  return { error: null, meta };
 }
 
-function uploadOne(file: File, onProgress: (pct: number) => void, register: (x: XMLHttpRequest) => void) {
+function uploadViaServer(file: File, onProgress: (pct: number) => void, register: (h: { abort: () => void }) => void) {
   return new Promise<UploadedMedia>((resolve, reject) => {
     const form = new FormData();
     form.append("file", file);
@@ -89,6 +101,51 @@ function uploadOne(file: File, onProgress: (pct: number) => void, register: (x: 
   });
 }
 
+async function uploadOne(file: File, meta: ProbeMeta | undefined, onProgress: (pct: number) => void, register: (h: { abort: () => void }) => void) {
+  if (file.size > SERVER_UPLOAD_MAX) {
+    const prep = await fetch("/api/media/blob");
+    if (prep.ok) {
+      const cfg = (await prep.json()) as { enabled?: boolean; userId?: string; id?: string };
+      const ext = MIME_TO_EXT[file.type];
+      if (cfg.enabled && cfg.userId && cfg.id && ext) {
+        const controller = new AbortController();
+        register(controller);
+        try {
+          await uploadPresigned(`uploads/${cfg.userId}/${cfg.id}.${ext}`, file, {
+            access: "private",
+            handleUploadUrl: "/api/media/blob",
+            contentType: file.type,
+            multipart: file.size > 5 * 1024 * 1024,
+            abortSignal: controller.signal,
+            onUploadProgress: (e) => onProgress(Math.min(99, Math.round(e.percentage))),
+          });
+        } catch (e) {
+          if (controller.signal.aborted) throw new Error("Upload cancelled.");
+          throw new Error(`${file.name}: ${e instanceof Error ? e.message : "upload failed"}`);
+        }
+        const fin = await fetch("/api/media", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            blobId: cfg.id,
+            ext,
+            originalName: file.name,
+            width: meta?.width,
+            height: meta?.height,
+            duration: meta?.duration,
+          }),
+          signal: controller.signal,
+        });
+        const body = (await fin.json().catch(() => ({}))) as { media?: UploadedMedia; error?: string };
+        if (!fin.ok || !body.media) throw new Error(`${file.name}: ${body.error ?? `upload failed (${fin.status})`}`);
+        onProgress(100);
+        return body.media;
+      }
+    }
+  }
+  return uploadViaServer(file, onProgress, register);
+}
+
 export function MediaPicker({
   value,
   onChange,
@@ -101,7 +158,7 @@ export function MediaPicker({
   error?: string;
 }) {
   const input = useRef<HTMLInputElement>(null);
-  const xhrRef = useRef<XMLHttpRequest | null>(null);
+  const xhrRef = useRef<{ abort: () => void } | null>(null);
   const cancelled = useRef(false);
   const [progress, setProgress] = useState<{
     index: number;
@@ -142,11 +199,11 @@ export function MediaPicker({
     const found: string[] = [];
     if (files.length > room) found.push(`You can attach ${room} more item${room === 1 ? "" : "s"} (max ${CAROUSEL_MAX}). Extra files were skipped.`);
     const batch = files.slice(0, Math.max(0, room));
-    const ok: File[] = [];
+    const ok: { file: File; meta?: ProbeMeta }[] = [];
     for (const f of batch) {
-      const bad = await clientCheck(f);
-      if (bad) found.push(bad);
-      else ok.push(f);
+      const check = await clientCheck(f);
+      if (check.error) found.push(check.error);
+      else ok.push({ file: f, meta: check.meta });
     }
     setProblems(found);
     if (!ok.length) return;
@@ -157,7 +214,8 @@ export function MediaPicker({
       setProgress({ index: i + 1, total: ok.length, pct: 0 });
       try {
         const media = await uploadOne(
-          ok[i],
+          ok[i].file,
+          ok[i].meta,
           (pct) => setProgress({ index: i + 1, total: ok.length, pct }),
           (x) => (xhrRef.current = x),
         );
