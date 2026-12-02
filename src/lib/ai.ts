@@ -16,7 +16,8 @@ const AI_FALLBACKS = (process.env.AI_GATEWAY_FALLBACK_MODELS ?? "alibaba/qwen3.7
   .split(",")
   .map((s) => s.trim())
   .filter((s) => s && s !== AI_MODEL);
-export const aiConfigured = () => Boolean(process.env.AI_GATEWAY_API_KEY || process.env.VERCEL_OIDC_TOKEN);
+// On Vercel the gateway authenticates with the deployment's OIDC token automatically (it isn't an env var at runtime).
+export const aiConfigured = () => Boolean(process.env.AI_GATEWAY_API_KEY || process.env.VERCEL_OIDC_TOKEN || process.env.VERCEL === "1");
 
 const PLATFORM_RULES: Record<string, string> = {
   FACEBOOK: "Facebook: conversational, 1-3 short paragraphs, a clear call to action, at most 3 hashtags.",
