@@ -34,5 +34,6 @@ export function proxy(req: NextRequest) {
 
 export const config = {
   // Every request passes through the tunnel check; the session redirects only apply to the pages above.
-  matcher: ["/:path*"],
+  // Workflow DevKit's internal routes (/.well-known/workflow/*) must not go through the proxy.
+  matcher: ["/((?!\.well-known/workflow/).*)"],
 };

@@ -510,22 +510,46 @@ async function postFirstComment(acc: OwnedAccount, externalId: string, text: str
 
 // ─── Publishing pipeline ─────────────────────────────────────────────────
 
-/** Publishes a stored Post now. Marks it PUBLISHED or FAILED and logs the activity. */
-export async function publishPost(postId: string) {
-  const post = await prisma.post.findUnique({
-    where: { id: postId },
-    include: {
-      media: { orderBy: { position: "asc" }, include: { media: true } },
-    },
-  });
-  if (!post) return;
-  const acc = await getOwnedAccount(post.userId, post.accountId);
-  if (!acc) return;
+//
+// Publishing is split into small steps so it can run as a durable workflow (src/workflows/publish-post.ts),
+// where each step is retried on its own, or directly in one go (publishPost, used by "Publish now").
+// Every step is safe to run twice: the platform post ID is saved the moment the platform accepts the
+// post, so a retry never publishes a second copy.
 
-  await prisma.post.update({
-    where: { id: post.id },
-    data: { status: "PUBLISHING", attempts: { increment: 1 } },
+export type SendOutcome =
+  | { ok: true; externalId: string; alreadySent: boolean }
+  | {
+      ok: false;
+      error: string;
+      /** The platform rejected the request without creating anything (rate limit), so trying again later is safe. */ retryable: boolean;
+    }
+  | { ok: false; skipped: true; error: string };
+
+/** Rate limits mean the platform refused the request, so nothing was created and a later retry is safe. */
+function isRateLimited(e: unknown) {
+  if (!(e instanceof MetaApiError)) return false;
+  return e.status === 429 || [4, 17, 32, 613, 80001, 80002, 80004, 80005, 80006].includes(e.code ?? -1) || /rate limit|too many/i.test(e.message);
+}
+
+async function loadPost(postId: string) {
+  return prisma.post.findUnique({
+    where: { id: postId },
+    include: { media: { orderBy: { position: "asc" }, include: { media: true } } },
   });
+}
+
+/** Step 1: send the post to its platform. Returns an outcome instead of throwing for platform errors. */
+export async function sendPostToPlatform(postId: string): Promise<SendOutcome> {
+  const post = await loadPost(postId);
+  if (!post) return { ok: false, skipped: true, error: "Post not found" };
+  if (post.status === "CANCELLED" || post.status === "DRAFT") return { ok: false, skipped: true, error: `Post is ${post.status.toLowerCase()}` };
+  // Already accepted by the platform in an earlier attempt: don't send it again.
+  if (post.externalId && (post.status === "PUBLISHING" || post.status === "PUBLISHED")) return { ok: true, externalId: post.externalId, alreadySent: true };
+
+  const acc = await getOwnedAccount(post.userId, post.accountId);
+  if (!acc) return { ok: false, skipped: true, error: "Account not found" };
+
+  await prisma.post.update({ where: { id: post.id }, data: { status: "PUBLISHING", attempts: { increment: 1 } } });
 
   try {
     if (acc.status !== "ACTIVE") throw new Error(`Account is ${acc.status.toLowerCase()}. Reconnect it first.`);
@@ -553,49 +577,77 @@ export async function publishPost(postId: string) {
               ? await publishToLinkedIn(acc, content)
               : await publishToInstagram(acc, content);
 
-    // A failed first comment shouldn't undo a successful post: report it as a warning.
-    let warning: string | null = null;
-    const firstComment = content.options.firstComment?.trim();
-    if (firstComment && content.postType !== "STORY") {
-      try {
-        await postFirstComment(acc, result.externalId, firstComment);
-      } catch (e) {
-        warning = `Published, but the first comment couldn't be added: ${errorMessage(e)}`;
-      }
-    }
-
-    await prisma.post.update({
-      where: { id: post.id },
-      data: {
-        status: "PUBLISHED",
-        publishedAt: new Date(),
-        lastCheckedAt: new Date(),
-        removedAt: null,
-        error: warning,
-        externalId: result.externalId,
-        permalink: result.permalink,
-      },
-    });
-    await logActivity({
-      userId: post.userId,
-      accountId: acc.id,
-      action: ACTIONS.POST_PUBLISH,
-      detail: `${content.postType !== "FEED" ? `[${content.postType.toLowerCase()}] ` : ""}${post.message.slice(0, 130) || `${content.media.length} media item(s)`}`,
-    });
+    // Save the platform ID immediately so a retry of any later step can't publish twice.
+    await prisma.post.update({ where: { id: post.id }, data: { externalId: result.externalId, permalink: result.permalink } });
+    return { ok: true, externalId: result.externalId, alreadySent: false };
   } catch (e) {
     await recordAccountError(acc.id, e);
-    await prisma.post.update({
-      where: { id: post.id },
-      data: { status: "FAILED", error: errorMessage(e) },
-    });
-    await logActivity({
-      userId: post.userId,
-      accountId: acc.id,
-      action: ACTIONS.POST_PUBLISH,
-      detail: errorMessage(e),
-      success: false,
-    });
+    return { ok: false, error: errorMessage(e), retryable: isRateLimited(e) };
   }
+}
+
+/** Step 2: add the first comment, if any. A failure is returned as a warning; it never undoes the post. */
+export async function addFirstComment(postId: string): Promise<string | null> {
+  const post = await prisma.post.findUnique({ where: { id: postId } });
+  if (!post?.externalId || post.postType === "STORY") return null;
+  const text = ((post.options as PostOptions | null) ?? {}).firstComment?.trim();
+  if (!text) return null;
+  const acc = await getOwnedAccount(post.userId, post.accountId);
+  if (!acc) return null;
+  try {
+    await postFirstComment(acc, post.externalId, text);
+    return null;
+  } catch (e) {
+    return `Published, but the first comment couldn't be added: ${errorMessage(e)}`;
+  }
+}
+
+/** Step 3: mark the post published and log it. */
+export async function markPublished(postId: string, warning: string | null) {
+  const post = await prisma.post.findUnique({ where: { id: postId }, include: { _count: { select: { media: true } } } });
+  if (!post || post.status === "PUBLISHED") return;
+  await prisma.post.update({
+    where: { id: postId },
+    data: { status: "PUBLISHED", publishedAt: new Date(), lastCheckedAt: new Date(), removedAt: null, error: warning },
+  });
+  await logActivity({
+    userId: post.userId,
+    accountId: post.accountId,
+    action: ACTIONS.POST_PUBLISH,
+    detail: `${post.postType !== "FEED" ? `[${post.postType.toLowerCase()}] ` : ""}${post.message.slice(0, 130) || `${post._count.media} media item(s)`}`,
+  });
+}
+
+/** Or: mark the post failed and log why. */
+export async function markFailed(postId: string, error: string) {
+  const post = await prisma.post.findUnique({ where: { id: postId } });
+  if (!post || post.status === "PUBLISHED" || post.status === "CANCELLED") return;
+  await prisma.post.update({ where: { id: postId }, data: { status: "FAILED", error } });
+  await logActivity({ userId: post.userId, accountId: post.accountId, action: ACTIONS.POST_PUBLISH, detail: error, success: false });
+}
+
+/** Publishes a stored Post now, in one go. Marks it PUBLISHED or FAILED and logs the activity. */
+export async function publishPost(postId: string) {
+  const sent = await sendPostToPlatform(postId);
+  if (!sent.ok) {
+    if (!("skipped" in sent)) await markFailed(postId, sent.error);
+    return;
+  }
+  await markPublished(postId, await addFirstComment(postId));
+}
+
+/** Starts the durable publishing workflow for a post; falls back to publishing directly if Workflow isn't available. */
+async function publishDurably(postId: string) {
+  if (process.env.PUBLISH_WORKFLOW !== "off") {
+    try {
+      const [{ start }, { publishPostWorkflow }] = await Promise.all([import("workflow/api"), import("@/workflows/publish-post")]);
+      await start(publishPostWorkflow, [postId]);
+      return;
+    } catch (e) {
+      console.warn("[publish] workflow unavailable, publishing directly:", errorMessage(e));
+    }
+  }
+  await publishPost(postId);
 }
 
 let running = false;
@@ -619,7 +671,7 @@ export async function processDuePosts(limit = 20) {
         data: { status: "PUBLISHING" },
       });
       if (claimed.count === 0) continue;
-      await publishPost(id);
+      await publishDurably(id);
       processed++;
     }
     return { processed };

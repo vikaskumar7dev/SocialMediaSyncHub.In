@@ -15,6 +15,7 @@ const MIME_TO_EXT: Record<string, string> = {
   "video/quicktime": "mov",
 };
 import { CAROUSEL_MAX, UPLOAD_LIMITS, formatBytes } from "@/lib/meta/rules";
+import { OptimizeMenu } from "./optimize-menu";
 
 export type UploadedMedia = {
   id: string;
@@ -272,6 +273,13 @@ export function MediaPicker({
               ) : (
                 <video src={m.url} className="aspect-square w-full bg-black object-cover" muted />
               )}
+              <OptimizeMenu
+                media={m}
+                onDone={(processed) => {
+                  onChange(value.map((x) => (x.id === m.id ? processed : x)));
+                  setLibrary((lib) => [processed, ...lib]);
+                }}
+              />
               <span className="absolute top-1 left-1 rounded bg-black/70 px-1.5 text-[11px] font-medium text-white">
                 {i + 1}
                 {m.kind === "VIDEO" && m.duration ? ` · ${m.duration.toFixed(0)}s` : ""}

@@ -48,3 +48,4 @@ next-env.d.ts
 
 # local HTTPS certificates (next dev --experimental-https)
 /certificates
+/.swc

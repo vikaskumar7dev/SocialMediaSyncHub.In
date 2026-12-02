@@ -2,7 +2,8 @@
 // Node.js runtime (this file is also compiled for the Edge runtime).
 export async function register() {
   if (process.env.NEXT_RUNTIME === "nodejs") {
-    const { startScheduler } = await import("./instrumentation-node");
+    const { startScheduler, trustSystemCertificatesInDev } = await import("./instrumentation-node");
+    trustSystemCertificatesInDev();
     startScheduler();
   }
 }
