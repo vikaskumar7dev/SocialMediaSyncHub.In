@@ -7,6 +7,15 @@ const globalForPrisma = globalThis as unknown as { prisma?: PrismaClient };
 
 const num = (v: string | undefined, fallback: number) => (v && Number.isFinite(Number(v)) && Number(v) > 0 ? Number(v) : fallback);
 
+function normalizePostgresSsl(raw: string) {
+  const url = new URL(raw);
+  const mode = url.searchParams.get("sslmode");
+  if (mode && ["prefer", "require", "verify-ca"].includes(mode) && !url.searchParams.has("uselibpqcompat")) {
+    url.searchParams.set("sslmode", "verify-full");
+  }
+  return url.toString();
+}
+
 function resolveDatabaseUrl() {
   const pgCandidates = [
     process.env.SOCIAL_MEDIA_SYNC_HUB_IN_DATABASE_URL_POOLED,
@@ -15,7 +24,7 @@ function resolveDatabaseUrl() {
     process.env.DATABASE_URL,
   ];
   const pgUrl = pgCandidates.find((v) => v && /^postgres(ql)?:\/\//i.test(v.trim()));
-  if (pgUrl) return { kind: "postgres" as const, url: pgUrl.trim() };
+  if (pgUrl) return { kind: "postgres" as const, url: normalizePostgresSsl(pgUrl.trim()) };
 
   const raw = process.env.DATABASE_URL?.trim();
   if (!raw) throw new Error("DATABASE_URL is not set");

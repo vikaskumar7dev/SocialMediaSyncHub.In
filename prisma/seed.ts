@@ -11,8 +11,17 @@ const pgUrl = [
   process.env.DATABASE_URL,
 ].find((v) => v && /^postgres(ql)?:\/\//i.test(v.trim()));
 
+function normalizePostgresSsl(raw: string) {
+  const url = new URL(raw);
+  const mode = url.searchParams.get("sslmode");
+  if (mode && ["prefer", "require", "verify-ca"].includes(mode) && !url.searchParams.has("uselibpqcompat")) {
+    url.searchParams.set("sslmode", "verify-full");
+  }
+  return url.toString();
+}
+
 const prisma = pgUrl
-  ? new PrismaClient({ adapter: new PrismaPg({ connectionString: pgUrl.trim() }) })
+  ? new PrismaClient({ adapter: new PrismaPg({ connectionString: normalizePostgresSsl(pgUrl.trim()) }) })
   : new PrismaClient({ adapter: new PrismaMariaDb(process.env.DATABASE_URL!) });
 
 async function main() {
