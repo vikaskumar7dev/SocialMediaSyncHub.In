@@ -133,6 +133,10 @@ export async function getAudienceReport(acc: OwnedAccount): Promise<AudienceRepo
           : "Instagram has no demographic data for this account yet.";
       }
     }
+  } else if (acc.platform === "LINKEDIN") {
+    demographicsNote = acc.externalId.startsWith("urn:li:organization:")
+      ? "LinkedIn reports Page follower demographics as industry/function/region codes, which aren't shown here yet. The best-time analysis below uses your Page posts."
+      : "LinkedIn doesn't give apps audience data for personal profiles. The best-time analysis below uses posts published from SocialMediaSyncHub.";
   } else {
     demographicsNote =
       "Meta removed Facebook Page audience demographics (age, gender, location) from the API in 2024, so they can't be shown for Pages. The best-time analysis below still works.";

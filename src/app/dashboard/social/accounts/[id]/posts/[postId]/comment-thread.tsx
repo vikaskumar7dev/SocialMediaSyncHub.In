@@ -3,15 +3,31 @@
 import { useActionState, useState } from "react";
 import { moderateComment } from "@/app/actions/social";
 import type { CommentItem } from "@/lib/meta/content";
+import { AiReplyButton } from "@/components/ai-reply";
 
 const dt = new Intl.DateTimeFormat("en-IN", {
   dateStyle: "medium",
   timeStyle: "short",
 });
 
-export function CommentThread({ comment, accountId, postId, depth = 0 }: { comment: CommentItem; accountId: string; postId: string; depth?: number }) {
+export function CommentThread({
+  comment,
+  accountId,
+  postId,
+  depth = 0,
+  postText,
+}: {
+  comment: CommentItem;
+  accountId: string;
+  postId: string;
+  depth?: number;
+  /** The post's caption, for AI reply suggestions. */
+  postText?: string;
+}) {
   const [state, action, pending] = useActionState(moderateComment, undefined);
   const [replying, setReplying] = useState(false);
+  const [draft, setDraft] = useState("");
+  const thread = [comment, ...comment.replies].map((c) => `${c.author}: ${c.text}`).join("\n");
 
   const hidden = (op: string) => (
     <>
@@ -67,18 +83,39 @@ export function CommentThread({ comment, accountId, postId, depth = 0 }: { comme
       {state?.message && <p className={`mt-1 text-xs ${state.ok ? "text-emerald-700" : "text-red-600"}`}>{state.message}</p>}
 
       {replying && (
-        <form action={action} className="mt-2 flex gap-2" onSubmit={() => setTimeout(() => setReplying(false), 0)}>
+        <form
+          action={action}
+          className="mt-2 space-y-1"
+          onSubmit={() =>
+            setTimeout(() => {
+              setReplying(false);
+              setDraft("");
+            }, 0)
+          }
+        >
           {hidden("reply")}
-          <input
-            name="message"
-            autoFocus
-            required
-            placeholder={`Reply to ${comment.author}…`}
-            className="flex-1 rounded-lg border border-slate-300 px-3 py-1.5 text-sm outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20"
-          />
-          <button disabled={pending} className="rounded-lg bg-indigo-600 px-3 py-1.5 text-sm font-semibold text-white hover:bg-indigo-500 disabled:opacity-60">
-            {pending ? "Sending…" : "Send"}
-          </button>
+          <AiReplyButton kind="comment" thread={thread} post={postText} draft={draft} onText={setDraft} />
+          <div className="flex gap-2">
+            <textarea
+              name="message"
+              autoFocus
+              required
+              rows={Math.min(4, Math.max(1, Math.ceil(draft.length / 70)))}
+              value={draft}
+              onChange={(e) => setDraft(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && !e.shiftKey) {
+                  e.preventDefault();
+                  if (draft.trim()) e.currentTarget.form?.requestSubmit();
+                }
+              }}
+              placeholder={`Reply to ${comment.author}…`}
+              className="flex-1 resize-none rounded-lg border border-slate-300 px-3 py-1.5 text-sm outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20"
+            />
+            <button disabled={pending} className="self-end rounded-lg bg-indigo-600 px-3 py-1.5 text-sm font-semibold text-white hover:bg-indigo-500 disabled:opacity-60">
+              {pending ? "Sending…" : "Send"}
+            </button>
+          </div>
         </form>
       )}
 

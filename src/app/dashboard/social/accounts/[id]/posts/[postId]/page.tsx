@@ -174,11 +174,11 @@ async function PostReportView({ params }: Pick<Props, "params">) {
                   </ConfirmButton>
                 </form>
               )}
-              {acc.platform === "FACEBOOK" && (
+              {(acc.platform === "FACEBOOK" || acc.platform === "LINKEDIN") && (
                 <form action={deleteLivePost}>
                   <input type="hidden" name="accountId" value={acc.id} />
                   <input type="hidden" name="postId" value={report.id} />
-                  <ConfirmButton className={btn.danger} confirm="Delete this post from the Facebook Page? This cannot be undone.">
+                  <ConfirmButton className={btn.danger} confirm={`Delete this post from ${acc.platform === "LINKEDIN" ? "LinkedIn" : "the Facebook Page"}? This cannot be undone.`}>
                     Delete post
                   </ConfirmButton>
                 </form>
@@ -286,7 +286,7 @@ async function PostReportView({ params }: Pick<Props, "params">) {
           <ul className="divide-y divide-slate-100">
             {comments.map((c) => (
               <li key={c.id} className="px-5 py-4">
-                <CommentThread comment={c} accountId={acc.id} postId={report.id} />
+                <CommentThread comment={c} accountId={acc.id} postId={report.id} postText={report.text?.slice(0, 600) || undefined} />
               </li>
             ))}
           </ul>

@@ -15,13 +15,14 @@ import { AccountAvatar, EmptyState, PageHeader, StatusBadge, btn, fmtDateTime } 
 
 export const metadata: Metadata = { title: "Posts" };
 
-type Platform = "FACEBOOK" | "INSTAGRAM" | "THREADS" | "YOUTUBE";
-const PLATFORMS: Platform[] = ["FACEBOOK", "INSTAGRAM", "THREADS", "YOUTUBE"];
+type Platform = "FACEBOOK" | "INSTAGRAM" | "THREADS" | "YOUTUBE" | "LINKEDIN";
+const PLATFORMS: Platform[] = ["FACEBOOK", "INSTAGRAM", "THREADS", "YOUTUBE", "LINKEDIN"];
 const PLATFORM_NAME: Record<Platform, string> = {
   FACEBOOK: "Facebook",
   INSTAGRAM: "Instagram",
   THREADS: "Threads",
   YOUTUBE: "YouTube",
+  LINKEDIN: "LinkedIn",
 };
 
 const TABS: { key: string; label: string; statuses?: PostStatus[] }[] = [
@@ -284,12 +285,15 @@ async function PostList({ searchParams }: { searchParams: PageProps<"/dashboard/
                         <ConfirmButton className={btn.ghost}>Cancel schedule</ConfirmButton>
                       </form>
                     )}
-                    {p.status === "PUBLISHED" && p.account.platform === "FACEBOOK" && (
+                    {p.status === "PUBLISHED" && (p.account.platform === "FACEBOOK" || p.account.platform === "LINKEDIN") && (
                       <form action={deletePost}>
                         <input type="hidden" name="postId" value={p.id} />
                         <input type="hidden" name="remote" value="1" />
-                        <ConfirmButton className={btn.danger} confirm="Delete this post from the Facebook Page as well? This cannot be undone.">
-                          Delete from Facebook
+                        <ConfirmButton
+                          className={btn.danger}
+                          confirm={`Delete this post from ${p.account.platform === "LINKEDIN" ? "LinkedIn" : "the Facebook Page"} as well? This cannot be undone.`}
+                        >
+                          Delete from {p.account.platform === "LINKEDIN" ? "LinkedIn" : "Facebook"}
                         </ConfirmButton>
                       </form>
                     )}

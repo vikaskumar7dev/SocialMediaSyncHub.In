@@ -5,8 +5,9 @@ import { prisma } from "@/lib/db";
 import { requireUser } from "@/lib/dal";
 import { oauthRedirectUri } from "@/lib/meta/config";
 import { threadsConfig, threadsRedirectUri } from "@/lib/meta/threads";
-import { instagramLoginConfig, instagramRedirectUri } from "@/lib/meta/instagram-login";
+import { instagramLoginConfig, instagramRedirectUri, instagramUnifiedConfig, instagramUnifiedRedirectUri } from "@/lib/meta/instagram-login";
 import { googleConfig, googleRedirectUri } from "@/lib/google/youtube";
+import { LI_ORG_SCOPES, linkedinConfig, linkedinRedirectUri, linkedinScopes } from "@/lib/linkedin/api";
 import { hasPublicBase, publicBaseUrl } from "@/lib/public-media";
 import { disconnectMeta } from "@/app/actions/social";
 import { ConfirmButton } from "@/components/confirm-button";
@@ -42,13 +43,13 @@ export default function ConnectionsPage() {
 type Card = {
   key: string;
   title: string;
-  icons: ("FACEBOOK" | "INSTAGRAM" | "THREADS" | "YOUTUBE")[];
+  icons: ("FACEBOOK" | "INSTAGRAM" | "THREADS" | "YOUTUBE" | "LINKEDIN")[];
   description: string;
   connectHref: string | null;
   connectLabel: string;
   configured: boolean;
   setup: string[];
-  kind: "FACEBOOK" | "THREADS" | "GOOGLE" | "INSTAGRAM";
+  kind: "FACEBOOK" | "THREADS" | "GOOGLE" | "INSTAGRAM" | "LINKEDIN";
 };
 
 async function Connections() {
@@ -66,6 +67,7 @@ async function Connections() {
     },
   });
 
+  const liPages = linkedinScopes().includes("w_organization_social");
   const cards: Card[] = [
     {
       key: "facebook",
@@ -83,20 +85,29 @@ async function Connections() {
       kind: "INSTAGRAM",
       title: "Instagram (without a Facebook Page)",
       icons: ["INSTAGRAM"],
-      description: "Instagram Business or Creator accounts that aren't linked to any Facebook Page. Publishing, comments, DMs and insights.",
-      connectHref: instagramLoginConfig() ? "/api/instagram/connect" : null,
+      description: instagramUnifiedConfig()
+        ? "Instagram Business or Creator accounts without a Facebook Page. Sign in with Instagram (or Facebook) and pick the accounts. Publishing, comments and insights."
+        : "Instagram Business or Creator accounts that aren't linked to any Facebook Page. Publishing, comments, DMs and insights.",
+      connectHref: instagramUnifiedConfig() || instagramLoginConfig() ? "/api/instagram/connect" : null,
       connectLabel: "Connect with Instagram",
-      configured: !!instagramLoginConfig(),
-      setup: instagramLoginConfig()
+      configured: !!(instagramUnifiedConfig() || instagramLoginConfig()),
+      setup: instagramUnifiedConfig()
         ? [
-            `Instagram use case → Business login settings → OAuth redirect URIs: ${instagramRedirectUri()}`,
-            ...(hasPublicBase() ? [] : ["Set PUBLIC_BASE_URL to a public https address (Instagram rejects localhost)."]),
+            `Instagram use case → API setup with Unified login → 1. Configure your app → Register a new redirect URL: ${instagramUnifiedRedirectUri()} → Save.`,
+            `Facebook Login for Business → Settings → Valid OAuth Redirect URIs: add ${instagramUnifiedRedirectUri()} too.`,
+            "The Instagram account must be a Business/Creator account in a business portfolio. While the app is in Development mode, the person signing in needs a role on the app.",
+            "If Meta won't accept localhost, set INSTAGRAM_REDIRECT_URL to your public https address + /api/instagram/callback and register that instead.",
           ]
-        : [
-            "Meta app → Use cases → add “Manage messaging & content on Instagram” (API setup with Instagram login).",
-            "Copy the Instagram app ID and secret into INSTAGRAM_APP_ID / INSTAGRAM_APP_SECRET and restart.",
-            `Add the redirect URI ${instagramRedirectUri()} in Business login settings.`,
-          ],
+        : instagramLoginConfig()
+          ? [
+              `Instagram use case → Business login settings → OAuth redirect URIs: ${instagramRedirectUri()}`,
+              ...(hasPublicBase() ? [] : ["Set PUBLIC_BASE_URL to a public https address (Instagram rejects localhost)."]),
+            ]
+          : [
+              "Meta app → Use cases → “Manage messaging & content on Instagram” → API setup with Unified login.",
+              "Under “1. Configure your app”, copy the Configuration ID of the “Instagram Login Compatible” configuration into META_IG_CONFIG_ID and restart.",
+              "(Older apps with “API setup with Instagram login”: set INSTAGRAM_APP_ID / INSTAGRAM_APP_SECRET instead.)",
+            ],
     },
     {
       key: "threads",
@@ -126,6 +137,33 @@ async function Connections() {
             "OAuth consent screen → Test users: add the Google account that owns the channel (while the app is in Testing).",
           ]
         : ["Create an OAuth client (Web application) in Google Cloud and set GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET."],
+    },
+    {
+      key: "linkedin",
+      kind: "LINKEDIN",
+      title: "LinkedIn",
+      icons: ["LINKEDIN"],
+      description: liPages
+        ? "Your LinkedIn profile and the company Pages you administer: text, link, photo, multi-photo and video posts, comments and replies, Page analytics."
+        : "Your LinkedIn profile: publish and schedule text, link, photo, multi-photo and video posts. Add the Community Management API for company Pages.",
+      connectHref: linkedinConfig() ? "/api/linkedin/connect" : null,
+      connectLabel: "Connect LinkedIn",
+      configured: !!linkedinConfig(),
+      setup: linkedinConfig()
+        ? [
+            `LinkedIn Developer Portal → your app → Auth → Authorized redirect URLs: ${linkedinRedirectUri()}`,
+            `Requested permissions: ${linkedinScopes().join(" ")}`,
+            ...(liPages
+              ? []
+              : [
+                  `For company Pages: get the Community Management API approved, then set LINKEDIN_SCOPES="${linkedinScopes().join(" ")} ${LI_ORG_SCOPES}" and reconnect.`,
+                ]),
+          ]
+        : [
+            "linkedin.com/developers → Create app (link it to your company Page).",
+            "Products tab → request “Sign In with LinkedIn using OpenID Connect” and “Share on LinkedIn”.",
+            `Auth tab → add the redirect URL ${linkedinRedirectUri()}, then copy the Client ID / Secret into LINKEDIN_CLIENT_ID / LINKEDIN_CLIENT_SECRET and restart.`,
+          ],
     },
   ];
 

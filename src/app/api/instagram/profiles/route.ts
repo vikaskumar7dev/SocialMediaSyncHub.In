@@ -85,7 +85,9 @@ export async function GET(request: NextRequest) {
               fields: `business_discovery.username(${q}){username,name,profile_picture_url,followers_count}`,
             });
             const b = r.business_discovery;
-            return b ? { username: b.username, name: b.name, picture: b.profile_picture_url ?? null, followers: b.followers_count, source: "lookup" as const } : null;
+            return b
+              ? { username: b.username, name: b.name, picture: b.profile_picture_url ?? null, followers: b.followers_count, source: "lookup" as const }
+              : null;
           } catch (e) {
             // Meta answers "not found" for personal accounts and usernames that don't exist; that's not an error for us.
             if (e instanceof MetaApiError && (e.code === 110 || e.code === 100 || e.subcode === 2207013)) return null;

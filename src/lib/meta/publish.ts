@@ -10,6 +10,16 @@ import { captionFor, validateForPlatform, type PostOptions, type PostType } from
 import { publishThread, threads } from "./threads";
 import { hasPublicBase, signedMediaUrl } from "@/lib/public-media";
 import { videoById, watchUrl, ytTopLevelComment, ytUpload } from "@/lib/google/youtube";
+import {
+  createComment as liCreateComment,
+  createPost as liCreatePost,
+  getPost as liGetPost,
+  isOrg as liIsOrg,
+  postUrl as liPostUrl,
+  uploadImage as liUploadImage,
+  uploadVideo as liUploadVideo,
+  type LiPostContent,
+} from "@/lib/linkedin/api";
 
 type StoredMedia = {
   id: string;
@@ -397,6 +407,88 @@ async function publishToYouTube(acc: OwnedAccount, c: Content): Promise<Result> 
   return { externalId: res.id, permalink: watchUrl(res.id) };
 }
 
+// ─── LinkedIn ────────────────────────────────────────────────────────────
+
+/** Title/description/image for a LinkedIn link post. LinkedIn doesn't scrape links, so we read the page's Open Graph tags. */
+async function linkPreview(url: string) {
+  const fallback = { title: new URL(url).hostname.replace(/^www\./, ""), description: undefined as string | undefined, image: null as string | null };
+  try {
+    const res = await fetch(url, {
+      signal: AbortSignal.timeout(6000),
+      headers: { "User-Agent": "Mozilla/5.0 (compatible; LinkPreview/1.0)" },
+      redirect: "follow",
+    });
+    if (!res.ok || !(res.headers.get("content-type") ?? "").includes("html")) return fallback;
+    const html = (await res.text()).slice(0, 300_000);
+    const meta = (prop: string) =>
+      html.match(new RegExp(`<meta[^>]+(?:property|name)=["']${prop}["'][^>]*content=["']([^"']+)["']`, "i"))?.[1] ??
+      html.match(new RegExp(`<meta[^>]+content=["']([^"']+)["'][^>]*(?:property|name)=["']${prop}["']`, "i"))?.[1];
+    const decode = (s?: string) =>
+      s
+        ?.replace(/&amp;/g, "&")
+        .replace(/&quot;/g, '"')
+        .replace(/&#39;/g, "'")
+        .replace(/&lt;/g, "<")
+        .replace(/&gt;/g, ">")
+        .trim();
+    const title = decode(meta("og:title") ?? html.match(/<title[^>]*>([^<]+)<\/title>/i)?.[1]);
+    const image = meta("og:image");
+    return {
+      title: (title || fallback.title).slice(0, 200),
+      description: decode(meta("og:description") ?? meta("description"))?.slice(0, 300),
+      image: image ? new URL(image, url).toString() : null,
+    };
+  } catch {
+    return fallback;
+  }
+}
+
+async function remoteImage(url: string) {
+  const res = await fetch(url, { signal: AbortSignal.timeout(15_000), redirect: "follow" });
+  const mime = (res.headers.get("content-type") ?? "").split(";")[0];
+  if (!res.ok || !/^image\/(jpeg|png|gif)$/.test(mime)) throw new Error("The image URL didn't return a JPEG, PNG or GIF image.");
+  const blob = await res.blob();
+  if (blob.size > 20 * 1024 * 1024) throw new Error("The image at that URL is too large.");
+  return { blob, mime };
+}
+
+async function publishToLinkedIn(acc: OwnedAccount, c: Content): Promise<Result> {
+  const owner = acc.externalId; // urn:li:person:… or urn:li:organization:…
+  const text = captionFor("LINKEDIN", rulesInput(c));
+  const alt = c.options.altText?.trim() || undefined;
+  let content: LiPostContent | undefined;
+
+  const [first] = c.media;
+  if (first?.kind === "VIDEO") {
+    const video = await liUploadVideo(acc.token, owner, await mediaBlob(first));
+    content = { media: { id: video, title: first.originalName.replace(/\.[^.]+$/, "").slice(0, 200) } };
+  } else if (c.media.length > 1) {
+    const images: { id: string; altText?: string }[] = [];
+    for (const m of c.media) images.push({ id: await liUploadImage(acc.token, owner, await mediaBlob(m), m.mime), altText: alt });
+    content = { multiImage: { images } };
+  } else if (first) {
+    content = { media: { id: await liUploadImage(acc.token, owner, await mediaBlob(first), first.mime), altText: alt } };
+  } else if (c.imageUrl) {
+    const img = await remoteImage(c.imageUrl);
+    content = { media: { id: await liUploadImage(acc.token, owner, img.blob, img.mime), altText: alt } };
+  } else if (c.link) {
+    const p = await linkPreview(c.link);
+    let thumbnail: string | undefined;
+    if (p.image) {
+      try {
+        const img = await remoteImage(p.image);
+        thumbnail = await liUploadImage(acc.token, owner, img.blob, img.mime);
+      } catch {
+        // a link post without a thumbnail is still fine
+      }
+    }
+    content = { article: { source: c.link, title: p.title, ...(p.description ? { description: p.description } : {}), ...(thumbnail ? { thumbnail } : {}) } };
+  }
+
+  const urn = await liCreatePost(acc.token, owner, text, content);
+  return { externalId: urn, permalink: liPostUrl(urn) };
+}
+
 // ─── First comment ───────────────────────────────────────────────────────
 
 async function postFirstComment(acc: OwnedAccount, externalId: string, text: string) {
@@ -408,6 +500,8 @@ async function postFirstComment(acc: OwnedAccount, externalId: string, text: str
     });
   } else if (acc.platform === "YOUTUBE") {
     await ytTopLevelComment(acc.token, externalId, text);
+  } else if (acc.platform === "LINKEDIN") {
+    await liCreateComment(acc.token, acc.externalId, externalId, text);
   } else {
     // Facebook: /{post-id}/comments; Instagram: /{media-id}/comments.
     await graph.post(`${externalId}/comments`, acc.token, { message: text });
@@ -455,7 +549,9 @@ export async function publishPost(postId: string) {
           ? await publishToThreads(acc, content)
           : acc.platform === "YOUTUBE"
             ? await publishToYouTube(acc, content)
-            : await publishToInstagram(acc, content);
+            : acc.platform === "LINKEDIN"
+              ? await publishToLinkedIn(acc, content)
+              : await publishToInstagram(acc, content);
 
     // A failed first comment shouldn't undo a successful post: report it as a warning.
     let warning: string | null = null;
@@ -605,7 +701,10 @@ export async function checkPublishedPosts(
       try {
         if (acc.platform === "THREADS") await threads.get(p.externalId!, acc.token, { fields: "id" });
         else if (acc.platform === "YOUTUBE") await videoById(p.externalId!, acc.token);
-        else await graph.get(p.externalId!, acc.token, { fields: "id" });
+        else if (acc.platform === "LINKEDIN") {
+          // Member posts can't be read back (LinkedIn closed r_member_social); only company Page posts are checked.
+          if (liIsOrg(acc.externalId)) await liGetPost(acc.token, p.externalId!);
+        } else await graph.get(p.externalId!, acc.token, { fields: "id" });
         await prisma.post.update({
           where: { id: p.id },
           data: { lastCheckedAt: new Date() },
@@ -618,6 +717,7 @@ export async function checkPublishedPosts(
             INSTAGRAM: "Instagram",
             THREADS: "Threads",
             YOUTUBE: "YouTube",
+            LINKEDIN: "LinkedIn",
           }[acc.platform];
           await prisma.post.update({
             where: { id: p.id },

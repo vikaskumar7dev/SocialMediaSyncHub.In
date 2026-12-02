@@ -18,6 +18,8 @@ import {
 } from "@/lib/meta/rules";
 import { MediaPicker, type UploadedMedia } from "./media-picker";
 import { TextTools } from "./text-tools";
+import { AiAssist } from "./ai-assist";
+import { AiTitleButton } from "./ai-title-button";
 import { CollaboratorInput, parseCollaborators } from "./collaborator-input";
 import { YouTubePostShortcut } from "./youtube-post-shortcut";
 
@@ -35,6 +37,7 @@ const PLATFORM_NAME: Record<Platform, string> = {
   INSTAGRAM: "Instagram",
   THREADS: "Threads",
   YOUTUBE: "YouTube",
+  LINKEDIN: "LinkedIn",
 };
 
 export type GroupOption = { id: string; name: string; accountIds: string[] };
@@ -72,8 +75,9 @@ export function Composer({
     INSTAGRAM: f?.message_INSTAGRAM ?? "",
     THREADS: f?.message_THREADS ?? "",
     YOUTUBE: f?.message_YOUTUBE ?? "",
+    LINKEDIN: f?.message_LINKEDIN ?? "",
   });
-  const [customize, setCustomize] = useState(Boolean(f?.message_FACEBOOK || f?.message_INSTAGRAM || f?.message_THREADS));
+  const [customize, setCustomize] = useState(Boolean(f?.message_FACEBOOK || f?.message_INSTAGRAM || f?.message_THREADS || f?.message_LINKEDIN));
   const [link, setLink] = useState(f?.link ?? "");
   const [source, setSource] = useState<"upload" | "url">(f?.imageUrl ? "url" : "upload");
   const [media, setMedia] = useState<UploadedMedia[]>(
@@ -259,9 +263,19 @@ export function Composer({
               {platforms.includes("INSTAGRAM") && ` / ${PLATFORM_LIMITS.INSTAGRAM.captionMax.toLocaleString()}`}
               {platforms.includes("INSTAGRAM") && ` · ${countHashtags(message)}/${PLATFORM_LIMITS.INSTAGRAM.hashtagMax} #`}
               {platforms.includes("THREADS") && ` · Threads max ${PLATFORM_LIMITS.THREADS.textMax}`}
+              {platforms.includes("LINKEDIN") && ` · LinkedIn max ${PLATFORM_LIMITS.LINKEDIN.textMax.toLocaleString()}`}
             </span>
           </div>
           <TextTools target={textRef} value={message} onChange={setMessage} hashtagSets={sets} onSetsChange={setSets} />
+          <AiAssist
+            message={message}
+            onMessage={setMessage}
+            platforms={platforms}
+            onPlatformText={(p, text) => {
+              setOverrides((o) => ({ ...o, [p]: text }));
+              setCustomize(true);
+            }}
+          />
           <textarea
             ref={textRef}
             id="f-message"
@@ -281,7 +295,7 @@ export function Composer({
               Customize the text for each platform
             </label>
           )}
-          {(["FACEBOOK", "INSTAGRAM", "THREADS", "YOUTUBE"] as const).map((p) =>
+          {(["FACEBOOK", "INSTAGRAM", "THREADS", "YOUTUBE", "LINKEDIN"] as const).map((p) =>
             customize && platforms.length > 1 && platforms.includes(p) ? (
               <div key={p} className="space-y-1 rounded-lg bg-slate-50 p-2 ring-1 ring-slate-200">
                 <div className="flex items-center justify-between text-xs">
@@ -293,6 +307,7 @@ export function Composer({
                     {p === "INSTAGRAM" && ` / ${PLATFORM_LIMITS.INSTAGRAM.captionMax}`}
                     {p === "THREADS" && ` / ${PLATFORM_LIMITS.THREADS.textMax}`}
                     {p === "YOUTUBE" && ` / ${PLATFORM_LIMITS.YOUTUBE.descriptionMax}`}
+                    {p === "LINKEDIN" && ` / ${PLATFORM_LIMITS.LINKEDIN.textMax}`}
                   </span>
                 </div>
                 <textarea
@@ -420,7 +435,10 @@ export function Composer({
                   <label htmlFor="f-yt-title" className="text-sm font-medium text-slate-700">
                     Title <span className="text-red-600">*</span>
                   </label>
-                  <span className={`text-xs tabular-nums ${ytTitle.length > 100 ? "text-red-600" : "text-slate-400"}`}>{ytTitle.length}/100</span>
+                  <span className="flex items-center gap-2">
+                    <AiTitleButton description={overrides.YOUTUBE || message} onTitle={setYtTitle} />
+                    <span className={`text-xs tabular-nums ${ytTitle.length > 100 ? "text-red-600" : "text-slate-400"}`}>{ytTitle.length}/100</span>
+                  </span>
                 </div>
                 <input
                   id="f-yt-title"

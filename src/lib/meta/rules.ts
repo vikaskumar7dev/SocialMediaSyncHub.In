@@ -32,13 +32,19 @@ export const PLATFORM_LIMITS = {
     tagsMax: 500,
     shortsMaxSeconds: 180,
   },
+  LINKEDIN: {
+    textMax: 3000,
+    imagesMax: 20,
+    videoMinSeconds: 3,
+    videoMaxSeconds: 30 * 60,
+  },
   altTextMax: 1000,
   collaboratorsMax: 3,
   scheduleMinMs: 60 * 1000,
   scheduleMaxMs: 180 * 24 * 60 * 60 * 1000,
 };
 
-export type Platform = "FACEBOOK" | "INSTAGRAM" | "THREADS" | "YOUTUBE";
+export type Platform = "FACEBOOK" | "INSTAGRAM" | "THREADS" | "YOUTUBE" | "LINKEDIN";
 
 export type MediaInfo = {
   kind: "IMAGE" | "VIDEO";
@@ -122,6 +128,7 @@ export function skipReason(platform: Platform, c: ComposeInput): string | null {
     }
   }
   if (platform === "THREADS" && type === "STORY") return "Threads doesn't have Stories, so Threads is skipped for this post.";
+  if (platform === "LINKEDIN" && type === "STORY") return "LinkedIn doesn't have Stories, so LinkedIn is skipped for this post.";
   return null;
 }
 
@@ -138,6 +145,8 @@ export function captionFor(platform: Platform, c: ComposeInput) {
   if (platform === "THREADS") return c.message; // links go in link_attachment (text posts) or are left in the text
   if (platform === "YOUTUBE") return [c.message, c.link].filter(Boolean).join("\n\n"); // video description
   if (platform === "INSTAGRAM") return [c.message, c.link].filter(Boolean).join("\n\n");
+  // LinkedIn: a link alone becomes a link (article) post; with photos/videos the link goes into the text.
+  if (platform === "LINKEDIN") return c.media?.length || c.imageUrl ? [c.message, c.link].filter(Boolean).join("\n\n") : c.message;
   // Facebook photo/video posts have no link field either.
   if (c.media?.length || c.imageUrl) return [c.message, c.link].filter(Boolean).join("\n\n");
   return c.message;
@@ -191,6 +200,24 @@ export function validateForPlatform(platform: Platform, c: ComposeInput): Issue[
       warn("Vertical and under 3 minutes: YouTube will show this as a Short.");
     }
     if (o.firstComment) warn("A first comment will be added from your channel.");
+    return issues;
+  }
+
+  if (platform === "LINKEDIN") {
+    const L = PLATFORM_LIMITS.LINKEDIN;
+    if (!text.trim() && !hasMedia && !c.imageUrl && !c.link) err("Add text, a link or media.");
+    if (text.length > L.textMax) err(`Text is ${text.length.toLocaleString()} characters; LinkedIn allows ${L.textMax.toLocaleString()}.`);
+    if (items.length > 1 && items.some((i) => i.kind === "VIDEO")) err("LinkedIn posts with several items can only contain photos. Post a video on its own.");
+    if (items.length > L.imagesMax) err(`LinkedIn allows at most ${L.imagesMax} photos per post.`);
+    if (hasMedia && c.imageUrl) err("Use uploaded files or an image URL, not both.");
+    if (m?.kind === "VIDEO" && m.duration != null) {
+      if (m.duration < L.videoMinSeconds) err(`Video is ${m.duration.toFixed(1)}s; LinkedIn videos must be at least 3 seconds.`);
+      if (m.duration > L.videoMaxSeconds) err("Video is longer than LinkedIn's 30-minute limit.");
+    }
+    if (m?.kind === "VIDEO" && m.mime !== "video/mp4") warn("LinkedIn prefers MP4 videos; other formats may fail to process.");
+    if (type === "REEL") warn("LinkedIn has no Reels; the video is posted as a normal video post.");
+    if (c.link && (hasMedia || c.imageUrl)) warn("LinkedIn only shows link previews on posts without photos or videos; the link is added to the text.");
+    if (o.collaborators?.length) warn("Collaborators only apply to Instagram.");
     return issues;
   }
 

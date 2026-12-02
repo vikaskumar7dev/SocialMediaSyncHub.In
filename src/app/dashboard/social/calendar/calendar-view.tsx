@@ -17,7 +17,7 @@ export type CalendarPost = {
   at: string;
   accountId: string;
   accountLabel: string;
-  platform: "FACEBOOK" | "INSTAGRAM" | "THREADS" | "YOUTUBE";
+  platform: "FACEBOOK" | "INSTAGRAM" | "THREADS" | "YOUTUBE" | "LINKEDIN";
   externalId: string | null;
   batchId: string;
   thumb: string | null;

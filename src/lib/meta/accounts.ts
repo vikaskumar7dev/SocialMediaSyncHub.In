@@ -3,6 +3,7 @@ import { prisma } from "@/lib/db";
 import { decrypt, encrypt } from "@/lib/crypto";
 import { MetaApiError, graph, type Paged } from "./graph";
 import { googleAccessToken } from "@/lib/google/youtube";
+import { linkedinAccessToken } from "@/lib/linkedin/api";
 import { metaConfig, oauthRedirectUri } from "./config";
 
 // ─── OAuth token exchange ────────────────────────────────────────────────
@@ -213,6 +214,13 @@ export async function getOwnedAccount(userId: string, accountId: string) {
       };
     } catch {
       return { ...account, token: decrypt(account.accessTokenEnc) }; // the API call will report the auth error
+    }
+  }
+  if (account.platform === "LINKEDIN") {
+    try {
+      return { ...account, token: await linkedinAccessToken(account.connectionId) };
+    } catch {
+      return { ...account, token: decrypt(account.accessTokenEnc) };
     }
   }
   return { ...account, token: decrypt(account.accessTokenEnc) };

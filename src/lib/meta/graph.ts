@@ -182,6 +182,11 @@ export type Paged<T> = {
 
 export function errorMessage(e: unknown) {
   if (e instanceof MetaApiError) return e.message;
+  // Database errors quote the whole query (including encrypted tokens and emails): log them, show a short message.
+  if (e instanceof Error && e.name.startsWith("PrismaClient")) {
+    console.error("[db]", e);
+    return "Couldn't save to the database. Please try again; if it keeps happening, check the server log.";
+  }
   if (e instanceof Error) return e.message;
   return "Unknown error";
 }

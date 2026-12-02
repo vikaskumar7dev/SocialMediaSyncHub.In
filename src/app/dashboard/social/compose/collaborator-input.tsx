@@ -11,7 +11,11 @@ type Suggestion = {
 };
 
 const USERNAME = /^[A-Za-z0-9._]{1,30}$/;
-const clean = (s: string) => s.trim().replace(/^@+/, "").replace(/[,\s]+$/, "");
+const clean = (s: string) =>
+  s
+    .trim()
+    .replace(/^@+/, "")
+    .replace(/[,\s]+$/, "");
 const compact = new Intl.NumberFormat("en", { notation: "compact" });
 
 /** Turn the stored "a, b, c" value into a list (and back). The server reads the same format. */
@@ -57,28 +61,31 @@ export function CollaboratorInput({
   const latest = useRef(0);
   useEffect(() => {
     if (!open || full) return;
-    const t = setTimeout(async () => {
-      const ticket = ++latest.current;
-      const stale = () => ticket !== latest.current;
-      setLoading(true);
-      try {
-        const res = await fetch(`/api/instagram/profiles?q=${encodeURIComponent(q)}`);
-        if (!res.ok) throw new Error();
-        const data = (await res.json()) as { suggestions: Suggestion[]; lookupNote: string | null };
-        if (stale()) return;
-        setResults({ q, suggestions: data.suggestions, note: data.lookupNote });
-        setKnown((k) => {
-          const next = { ...k };
-          for (const s of data.suggestions) if (s.picture || s.name) next[s.username.toLowerCase()] = s;
-          return next;
-        });
-        setActive(0);
-      } catch {
-        if (!stale()) setResults({ q, suggestions: [], note: "Couldn't search right now. You can still type a username." });
-      } finally {
-        if (!stale()) setLoading(false);
-      }
-    }, q ? 400 : 0);
+    const t = setTimeout(
+      async () => {
+        const ticket = ++latest.current;
+        const stale = () => ticket !== latest.current;
+        setLoading(true);
+        try {
+          const res = await fetch(`/api/instagram/profiles?q=${encodeURIComponent(q)}`);
+          if (!res.ok) throw new Error();
+          const data = (await res.json()) as { suggestions: Suggestion[]; lookupNote: string | null };
+          if (stale()) return;
+          setResults({ q, suggestions: data.suggestions, note: data.lookupNote });
+          setKnown((k) => {
+            const next = { ...k };
+            for (const s of data.suggestions) if (s.picture || s.name) next[s.username.toLowerCase()] = s;
+            return next;
+          });
+          setActive(0);
+        } catch {
+          if (!stale()) setResults({ q, suggestions: [], note: "Couldn't search right now. You can still type a username." });
+        } finally {
+          if (!stale()) setLoading(false);
+        }
+      },
+      q ? 400 : 0,
+    );
     return () => clearTimeout(t);
   }, [q, open, full]);
 
@@ -126,7 +133,10 @@ export function CollaboratorInput({
         {chips.map((u) => {
           const k = known[u.toLowerCase()];
           return (
-            <span key={u} className="inline-flex items-center gap-1.5 rounded-full bg-indigo-50 py-0.5 pr-1 pl-1 text-xs font-medium text-indigo-800 ring-1 ring-indigo-200">
+            <span
+              key={u}
+              className="inline-flex items-center gap-1.5 rounded-full bg-indigo-50 py-0.5 pr-1 pl-1 text-xs font-medium text-indigo-800 ring-1 ring-indigo-200"
+            >
               {k?.picture ? (
                 // eslint-disable-next-line @next/next/no-img-element
                 <img src={k.picture} alt="" className="h-5 w-5 rounded-full object-cover" />
@@ -235,7 +245,9 @@ export function CollaboratorInput({
                   // eslint-disable-next-line @next/next/no-img-element
                   <img src={s.picture} alt="" className="h-8 w-8 rounded-full object-cover" />
                 ) : (
-                  <span className="grid h-8 w-8 place-items-center rounded-full bg-slate-100 text-xs font-medium text-slate-500 uppercase">{s.username[0]}</span>
+                  <span className="grid h-8 w-8 place-items-center rounded-full bg-slate-100 text-xs font-medium text-slate-500 uppercase">
+                    {s.username[0]}
+                  </span>
                 )}
                 <span className="min-w-0 flex-1">
                   <span className="block truncate font-medium text-slate-900">@{s.username}</span>
@@ -256,7 +268,9 @@ export function CollaboratorInput({
               </li>
             )}
           </ul>
-          {results?.note && results.q === q && !loading && <p className="border-t border-slate-100 bg-slate-50 px-3 py-2 text-[11px] text-slate-500">{results.note}</p>}
+          {results?.note && results.q === q && !loading && (
+            <p className="border-t border-slate-100 bg-slate-50 px-3 py-2 text-[11px] text-slate-500">{results.note}</p>
+          )}
         </div>
       )}
 

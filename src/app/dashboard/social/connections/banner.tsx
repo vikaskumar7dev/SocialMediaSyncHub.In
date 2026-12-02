@@ -17,6 +17,16 @@ export function ConnectionsBanner() {
       </Alert>
     );
   }
+  if (connected.startsWith("linkedin:")) {
+    const n = Number(connected.split(":")[1]);
+    return (
+      <Alert tone={n ? "success" : "info"}>
+        {n
+          ? `Connected ${n} LinkedIn account${n === 1 ? "" : "s"} (your profile and/or company Pages).`
+          : "LinkedIn connected, but nothing can be posted yet: the app needs “Share on LinkedIn” (profile) or the Community Management API (Pages)."}
+      </Alert>
+    );
+  }
   if (connected === "instagram") return <Alert tone="success">Instagram account connected.</Alert>;
   if (connected === "instagram-linked")
     return <Alert tone="info">This Instagram account is already connected through its Facebook Page, so that connection is kept.</Alert>;

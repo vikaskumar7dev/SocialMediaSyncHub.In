@@ -3,8 +3,20 @@
 import { useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { sendInboxReply } from "@/app/actions/social";
+import { AiReplyButton } from "@/components/ai-reply";
 
-export function ReplyBox({ accountId, recipientId, conversationId }: { accountId: string; recipientId: string; conversationId: string }) {
+export function ReplyBox({
+  accountId,
+  recipientId,
+  conversationId,
+  thread,
+}: {
+  accountId: string;
+  recipientId: string;
+  conversationId: string;
+  /** Recent messages for AI reply suggestions, oldest first ("Us: …" / "Name: …"). */
+  thread?: string;
+}) {
   const router = useRouter();
   const [pending, startTransition] = useTransition();
   const [text, setText] = useState("");
@@ -37,6 +49,7 @@ export function ReplyBox({ accountId, recipientId, conversationId }: { accountId
       <input type="hidden" name="accountId" value={accountId} />
       <input type="hidden" name="recipientId" value={recipientId} />
       <input type="hidden" name="conversationId" value={conversationId} />
+      {thread && <AiReplyButton kind="message" thread={thread} draft={text} onText={setText} />}
       <div className="flex gap-2">
         <textarea
           name="message"

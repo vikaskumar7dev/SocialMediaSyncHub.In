@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 
-export function AccountTabs({ accountId, platform }: { accountId: string; platform: "FACEBOOK" | "INSTAGRAM" | "THREADS" | "YOUTUBE" }) {
+export function AccountTabs({ accountId, platform }: { accountId: string; platform: "FACEBOOK" | "INSTAGRAM" | "THREADS" | "YOUTUBE" | "LINKEDIN" }) {
   const pathname = usePathname();
   const base = `/dashboard/social/accounts/${accountId}`;
   const tabs = [

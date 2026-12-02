@@ -13,7 +13,13 @@ export const fmtCompact = new Intl.NumberFormat("en-IN", {
   maximumFractionDigits: 1,
 });
 
-export function PlatformIcon({ platform, className = "h-4 w-4" }: { platform: "FACEBOOK" | "INSTAGRAM" | "THREADS" | "YOUTUBE"; className?: string }) {
+export function PlatformIcon({
+  platform,
+  className = "h-4 w-4",
+}: {
+  platform: "FACEBOOK" | "INSTAGRAM" | "THREADS" | "YOUTUBE" | "LINKEDIN";
+  className?: string;
+}) {
   if (platform === "FACEBOOK") {
     return (
       <svg viewBox="0 0 24 24" className={className} aria-label="Facebook" role="img">
@@ -27,6 +33,17 @@ export function PlatformIcon({ platform, className = "h-4 w-4" }: { platform: "F
       <svg viewBox="0 0 24 24" className={className} aria-label="YouTube" role="img">
         <rect width="24" height="24" rx="6" fill="#FF0000" />
         <path fill="#fff" d="M10 8.3v7.4l6.2-3.7L10 8.3Z" />
+      </svg>
+    );
+  }
+  if (platform === "LINKEDIN") {
+    return (
+      <svg viewBox="0 0 24 24" className={className} aria-label="LinkedIn" role="img">
+        <rect width="24" height="24" rx="5" fill="#0A66C2" />
+        <path
+          fill="#fff"
+          d="M7.1 9.6h2.3V17H7.1V9.6Zm1.2-3.7a1.3 1.3 0 1 1 0 2.7 1.3 1.3 0 0 1 0-2.7ZM10.9 9.6h2.2v1h.1c.3-.6 1.1-1.2 2.2-1.2 2.4 0 2.8 1.6 2.8 3.6V17h-2.3v-3.6c0-.9 0-2-1.2-2s-1.4.9-1.4 1.9V17h-2.3V9.6Z"
+        />
       </svg>
     );
   }
@@ -70,7 +87,7 @@ export function AccountAvatar({
 }: {
   name: string;
   pictureUrl?: string | null;
-  platform: "FACEBOOK" | "INSTAGRAM" | "THREADS" | "YOUTUBE";
+  platform: "FACEBOOK" | "INSTAGRAM" | "THREADS" | "YOUTUBE" | "LINKEDIN";
   size?: "sm" | "md" | "lg";
 }) {
   const dims = {

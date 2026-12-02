@@ -6,6 +6,7 @@ import { apiFetch } from "@/lib/http";
 
 const igFetch = (url: string, init: RequestInit = {}, kind: "read" | "write" = "read") => apiFetch("Instagram", url, init, kind, (m) => new MetaApiError(m));
 import { publicBaseUrl } from "@/lib/public-media";
+import { appUrl, metaConfig } from "./config";
 
 // Instagram API with Instagram Login: connect Instagram professional accounts that are NOT linked
 // to a Facebook Page. Uses the Instagram app ID/secret from the Meta app's Instagram use case.
@@ -161,11 +162,110 @@ export async function upsertInstagramConnection(userId: string, token: string, e
   return { connection: conn, username: me.username, alreadyLinked: false };
 }
 
+// ─── Instagram API with Unified login (newer apps) ───────────────────────
+//
+// Meta no longer offers "Instagram Login" to new apps. Instead a Facebook Login for Business
+// configuration marked "Instagram Login Compatible" lets people sign in with Instagram OR Facebook.
+// The result is a business (system user) token used on graph.facebook.com; no Facebook Page needed.
+
+export function instagramUnifiedConfig() {
+  const configId = process.env.META_IG_CONFIG_ID?.trim();
+  return configId && process.env.META_APP_ID && process.env.META_APP_SECRET ? { configId } : null;
+}
+
+/** Must be registered under the configuration's "Redirect URL" (and Facebook Login for Business → Valid OAuth Redirect URIs). */
+export const instagramUnifiedRedirectUri = () => (process.env.INSTAGRAM_REDIRECT_URL?.trim() || `${appUrl()}/api/instagram/callback`).replace(/\/$/, "");
+
+export function instagramUnifiedAuthorizeUrl(state: string) {
+  const cfg = instagramUnifiedConfig();
+  if (!cfg) throw new Error("Instagram (unified login) isn't configured. Set META_IG_CONFIG_ID.");
+  const { appId, version } = metaConfig();
+  const u = new URL(`https://www.facebook.com/${version}/dialog/oauth`);
+  u.searchParams.set("client_id", appId);
+  u.searchParams.set("config_id", cfg.configId);
+  u.searchParams.set("redirect_uri", instagramUnifiedRedirectUri());
+  u.searchParams.set("response_type", "code");
+  u.searchParams.set("state", state);
+  u.searchParams.set("prompt", "login"); // shows both "Log in with Instagram" and Facebook
+  return u.toString();
+}
+
+export async function exchangeUnifiedCode(code: string) {
+  const { appId, appSecret } = metaConfig();
+  const t = await graph.get<{ access_token: string; expires_in?: number }>("oauth/access_token", null, {
+    client_id: appId,
+    client_secret: appSecret,
+    redirect_uri: instagramUnifiedRedirectUri(),
+    code,
+  });
+  return { token: t.access_token, expiresAt: t.expires_in ? new Date(Date.now() + t.expires_in * 1000) : null };
+}
+
+/** Import every Instagram professional account the person shared with the app. */
+export async function upsertUnifiedInstagram(userId: string, token: string, expiresAt: Date | null) {
+  const [me, assigned] = await Promise.all([
+    graph.get<{ id: string; name?: string; client_business_id?: string }>("me", token, { fields: "id,name,client_business_id" }),
+    graph.get<{ data: IgMe[] }>("me/assigned_instagram_accounts", token, {
+      fields: "id,username,name,profile_picture_url,followers_count,media_count",
+      limit: 100,
+    }),
+  ]);
+  const accounts = assigned.data ?? [];
+  if (!accounts.length) {
+    throw new Error("No Instagram account was shared. Connect again and select your Instagram professional account in the Meta dialog.");
+  }
+  const key = me.client_business_id || me.id;
+  const conn = await prisma.metaConnection.upsert({
+    where: { userId_fbUserId: { userId, fbUserId: `igbiz:${key}` } },
+    create: {
+      userId,
+      kind: "INSTAGRAM",
+      fbUserId: `igbiz:${key}`,
+      fbUserName: accounts.map((a) => `@${a.username}`).join(", "),
+      userTokenEnc: encrypt(token),
+      tokenExpiresAt: expiresAt,
+      scopes: "unified_login",
+    },
+    update: { fbUserName: accounts.map((a) => `@${a.username}`).join(", "), userTokenEnc: encrypt(token), tokenExpiresAt: expiresAt },
+  });
+
+  let added = 0;
+  let linked = 0;
+  for (const a of accounts) {
+    const existing = await prisma.socialAccount.findUnique({ where: { userId_platform_externalId: { userId, platform: "INSTAGRAM", externalId: a.id } } });
+    if (existing?.pageId) {
+      linked++; // already connected through its Facebook Page (more features); keep that record
+      continue;
+    }
+    const data = {
+      connectionId: conn.id,
+      name: a.name || a.username,
+      username: a.username,
+      pictureUrl: a.profile_picture_url ?? null,
+      followers: a.followers_count ?? null,
+      mediaCount: a.media_count ?? null,
+      accessTokenEnc: encrypt(token),
+      pageId: null,
+      status: "ACTIVE" as const,
+      lastError: null,
+      lastSyncedAt: new Date(),
+    };
+    await prisma.socialAccount.upsert({
+      where: { userId_platform_externalId: { userId, platform: "INSTAGRAM", externalId: a.id } },
+      create: { userId, platform: "INSTAGRAM", externalId: a.id, ...data },
+      update: data,
+    });
+    added++;
+  }
+  return { connection: conn, usernames: accounts.map((a) => a.username), added, linked };
+}
+
 /** Instagram Login tokens last 60 days; refresh the ones expiring within 10 days. */
 export async function refreshInstagramTokens() {
   const soon = new Date(Date.now() + 10 * 86400_000);
   const conns = await prisma.metaConnection.findMany({
-    where: { kind: "INSTAGRAM", tokenExpiresAt: { lt: soon } },
+    // Only "Instagram Login" tokens (graph.instagram.com) can be refreshed this way; unified-login business tokens can't.
+    where: { kind: "INSTAGRAM", tokenExpiresAt: { lt: soon }, fbUserId: { startsWith: "instagram:" } },
   });
   for (const c of conns) {
     try {

@@ -33,11 +33,17 @@ export function YouTubePostShortcut({
 
   return (
     <div className="mt-2 space-y-1.5 rounded-md bg-red-50/60 p-2 ring-1 ring-red-100">
-      <button type="button" onClick={go} className="inline-flex items-center gap-1.5 rounded-md bg-red-600 px-2.5 py-1.5 text-xs font-medium text-white hover:bg-red-500">
+      <button
+        type="button"
+        onClick={go}
+        className="inline-flex items-center gap-1.5 rounded-md bg-red-600 px-2.5 py-1.5 text-xs font-medium text-white hover:bg-red-500"
+      >
         {text.trim() ? "Copy text & open YouTube Posts" : "Open YouTube Posts"} ↗
       </button>
       {copied === "ok" && <p className="text-[11px] text-emerald-700">✓ Text copied. Paste it (Ctrl+V) in the Posts box on YouTube, then click Post.</p>}
-      {copied === "fail" && <p className="text-[11px] text-amber-700">Couldn&apos;t copy automatically. Copy your text from the composer and paste it on YouTube.</p>}
+      {copied === "fail" && (
+        <p className="text-[11px] text-amber-700">Couldn&apos;t copy automatically. Copy your text from the composer and paste it on YouTube.</p>
+      )}
       {images.length > 0 && (
         <p className="text-[11px] text-slate-600">
           Add your {images.length > 1 ? "photos" : "photo"} there with <span className="font-medium">Image</span>:{" "}

@@ -20,13 +20,14 @@ export const metadata: Metadata = { title: "Inbox" };
 
 type SP = PageProps<"/dashboard/social/inbox">["searchParams"];
 
-const TAB_ICON: Record<Exclude<InboxTab, "all">, "FACEBOOK" | "INSTAGRAM" | "THREADS" | "YOUTUBE" | null> = {
+const TAB_ICON: Record<Exclude<InboxTab, "all">, "FACEBOOK" | "INSTAGRAM" | "THREADS" | "YOUTUBE" | "LINKEDIN" | null> = {
   messenger: "FACEBOOK",
   ig_dm: "INSTAGRAM",
   fb_comments: "FACEBOOK",
   ig_comments: "INSTAGRAM",
   yt_comments: "YOUTUBE",
   threads: "THREADS",
+  li_comments: "LINKEDIN",
   whatsapp: null,
 };
 
@@ -320,7 +321,16 @@ async function Detail({ userId, item }: { userId: string; item: InboxItem }) {
         </ol>
         {t.recipient &&
           (t.windowOpen ? (
-            <ReplyBox accountId={acc.id} recipientId={t.recipient.id} conversationId={item.ref} />
+            <ReplyBox
+              accountId={acc.id}
+              recipientId={t.recipient.id}
+              conversationId={item.ref}
+              thread={t.messages
+                .filter((m) => m.text)
+                .slice(-12)
+                .map((m) => `${t.me.includes(m.fromId) ? "Us" : (t.recipient?.name ?? "Customer")}: ${m.text}`)
+                .join("\n")}
+            />
           ) : (
             <p className="border-t border-slate-100 px-4 py-3 text-xs text-amber-700">
               Meta only allows replies within 24 hours of the customer&apos;s last message. Reply from the app instead.
@@ -354,7 +364,7 @@ async function Detail({ userId, item }: { userId: string; item: InboxItem }) {
       </header>
       <div className="flex-1 overflow-y-auto p-4">
         {c ? (
-          <CommentThread comment={c} accountId={acc.id} postId={item.ref} />
+          <CommentThread comment={c} accountId={acc.id} postId={item.ref} postText={item.postSnippet ?? undefined} />
         ) : (
           <p className="text-sm text-slate-500">This comment is no longer available (it may have been deleted).</p>
         )}

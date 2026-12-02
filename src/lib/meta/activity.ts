@@ -27,6 +27,7 @@ export const ACTIONS = {
   THREADS_CONNECT: "threads.connect",
   GOOGLE_CONNECT: "google.connect",
   INSTAGRAM_CONNECT: "instagram.connect",
+  LINKEDIN_CONNECT: "linkedin.connect",
 } as const;
 
 export const ACTION_LABELS: Record<string, string> = {
@@ -55,6 +56,7 @@ export const ACTION_LABELS: Record<string, string> = {
   [ACTIONS.THREADS_CONNECT]: "Connected Threads",
   [ACTIONS.GOOGLE_CONNECT]: "Connected YouTube",
   [ACTIONS.INSTAGRAM_CONNECT]: "Connected Instagram (Instagram Login)",
+  [ACTIONS.LINKEDIN_CONNECT]: "Connected LinkedIn",
 };
 
 export async function logActivity(input: { userId: string; action: string; accountId?: string | null; detail?: string | null; success?: boolean }) {

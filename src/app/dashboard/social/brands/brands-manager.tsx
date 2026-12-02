@@ -9,7 +9,7 @@ type Account = {
   id: string;
   name: string;
   username: string | null;
-  platform: "FACEBOOK" | "INSTAGRAM" | "THREADS" | "YOUTUBE";
+  platform: "FACEBOOK" | "INSTAGRAM" | "THREADS" | "YOUTUBE" | "LINKEDIN";
   pictureUrl: string | null;
   brandId: string | null;
 };

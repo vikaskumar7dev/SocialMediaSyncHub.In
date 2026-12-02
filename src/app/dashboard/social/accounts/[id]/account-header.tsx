@@ -7,6 +7,17 @@ import { ConfirmButton } from "@/components/confirm-button";
 import { AccountAvatar, StatusBadge, btn, fmtNum } from "@/components/social";
 import { AccountTabs } from "./account-tabs";
 
+const PLATFORM_NAME = { FACEBOOK: "Facebook", INSTAGRAM: "Instagram", THREADS: "Threads", YOUTUBE: "YouTube", LINKEDIN: "LinkedIn" } as const;
+
+/** Where to sign in again for this kind of account. */
+function reconnectHref(acc: OwnedAccount) {
+  if (acc.platform === "THREADS") return "/api/threads/connect";
+  if (acc.platform === "YOUTUBE") return "/api/google/connect";
+  if (acc.platform === "LINKEDIN") return "/api/linkedin/connect";
+  if (acc.platform === "INSTAGRAM" && !acc.pageId) return "/api/instagram/connect";
+  return "/api/meta/connect";
+}
+
 /** Header + tabs shared by an account's Overview, Audience and Tagged pages. */
 export function AccountHeader({ acc, children }: { acc: OwnedAccount; children: ReactNode }) {
   return (
@@ -19,7 +30,11 @@ export function AccountHeader({ acc, children }: { acc: OwnedAccount; children: 
             <StatusBadge status={acc.status} />
           </div>
           <p className="text-sm text-slate-500">
-            {acc.platform === "INSTAGRAM" ? `@${acc.username} · Instagram` : `${acc.category ?? "Facebook Page"}`}
+            {acc.platform === "INSTAGRAM"
+              ? `@${acc.username} · Instagram`
+              : acc.platform === "LINKEDIN"
+                ? `LinkedIn ${acc.category ?? "account"}${acc.username ? ` · linkedin.com/company/${acc.username}` : ""}`
+                : `${acc.category ?? `${PLATFORM_NAME[acc.platform]}${acc.platform === "FACEBOOK" ? " Page" : ""}`}`}
             {acc.followers != null && <> · {fmtNum.format(acc.followers)} followers</>}
             {acc.mediaCount != null && <> · {fmtNum.format(acc.mediaCount)} posts</>}
           </p>
@@ -41,9 +56,9 @@ export function AccountHeader({ acc, children }: { acc: OwnedAccount; children: 
 
       {acc.status !== "ACTIVE" ? (
         <Alert>
-          {acc.status === "EXPIRED" ? "Facebook no longer accepts this account's access" : "This account is disconnected"}
+          {acc.status === "EXPIRED" ? `${PLATFORM_NAME[acc.platform]} no longer accepts this account's access` : "This account is disconnected"}
           {acc.lastError ? `: ${acc.lastError}` : "."}{" "}
-          <a href="/api/meta/connect" className="font-medium underline">
+          <a href={reconnectHref(acc)} className="font-medium underline">
             Reconnect
           </a>{" "}
           or press Sync to retry.

@@ -2,6 +2,7 @@ import "server-only";
 import { graph, type Paged } from "./graph";
 import type { OwnedAccount } from "./accounts";
 import * as Y from "@/lib/google/youtube";
+import * as L from "@/lib/linkedin/content";
 
 function ytItem(v: Y.YtVideo): FeedItem {
   return {
@@ -96,6 +97,7 @@ type IgMedia = {
 };
 
 export async function getFeed(acc: OwnedAccount, limit = 12): Promise<FeedItem[]> {
+  if (acc.platform === "LINKEDIN") return L.liFeed(acc, limit);
   if (acc.platform === "YOUTUBE") return (await Y.recentVideos(acc.externalId, acc.token, limit)).map(ytItem);
   if (acc.platform === "THREADS") return (await threadsFeed(acc.externalId, acc.token, Math.min(limit, 50))).map((x) => threadsItem(x.post, x.metrics));
   if (acc.platform === "FACEBOOK") {
@@ -135,6 +137,7 @@ export async function getFeed(acc: OwnedAccount, limit = 12): Promise<FeedItem[]
 }
 
 export async function getFeedItem(acc: OwnedAccount, id: string): Promise<FeedItem> {
+  if (acc.platform === "LINKEDIN") return L.liFeedItem(acc, id);
   if (acc.platform === "YOUTUBE") return ytItem(await Y.videoById(id, acc.token));
   if (acc.platform === "THREADS") {
     const [p, m] = await Promise.all([
@@ -227,6 +230,7 @@ function mapIg(c: IgComment): CommentItem {
 }
 
 export async function getComments(acc: OwnedAccount, objectId: string): Promise<CommentItem[]> {
+  if (acc.platform === "LINKEDIN") return L.liComments(acc, objectId);
   if (acc.platform === "YOUTUBE") {
     return (await Y.commentThreads(acc.token, { videoId: objectId })).map((t) => ({
       ...Y.mapYtComment(t.snippet.topLevelComment, acc.externalId),
@@ -268,6 +272,7 @@ export async function getComments(acc: OwnedAccount, objectId: string): Promise<
 }
 
 export async function replyToComment(acc: OwnedAccount, commentId: string, message: string) {
+  if (acc.platform === "LINKEDIN") return L.liReply(acc, commentId, message);
   if (acc.platform === "YOUTUBE") return Y.ytReply(acc.token, commentId, message);
   if (acc.platform === "THREADS")
     return publishThread(acc.externalId, acc.token, {
@@ -286,6 +291,7 @@ export async function replyToComment(acc: OwnedAccount, commentId: string, messa
 }
 
 export async function setCommentHidden(acc: OwnedAccount, commentId: string, hidden: boolean) {
+  if (acc.platform === "LINKEDIN") throw new Error("LinkedIn doesn't let apps hide comments. Delete it instead.");
   if (acc.platform === "YOUTUBE") return Y.ytSetHidden(acc.token, commentId, hidden);
   if (acc.platform === "THREADS") return threadsHideReply(commentId, acc.token, hidden);
   if (acc.platform === "FACEBOOK") {
@@ -295,17 +301,20 @@ export async function setCommentHidden(acc: OwnedAccount, commentId: string, hid
 }
 
 export async function deleteComment(acc: OwnedAccount, commentId: string) {
+  if (acc.platform === "LINKEDIN") return L.liDeleteComment(acc, commentId);
   if (acc.platform === "YOUTUBE") return Y.ytDeleteComment(acc.token, commentId);
   if (acc.platform === "THREADS") throw new Error("Threads doesn't allow deleting other people's replies. Hide it instead.");
   return graph.del(commentId, acc.token);
 }
 
-/** Facebook only: Instagram's API does not allow deleting published media. */
+/** Facebook and LinkedIn: Instagram's API does not allow deleting published media. */
 export async function deleteFacebookPost(acc: OwnedAccount, postId: string) {
+  if (acc.platform === "LINKEDIN") return L.liDeletePost(acc, postId);
   return graph.del(postId, acc.token);
 }
 
 export async function fetchProfile(acc: OwnedAccount) {
+  if (acc.platform === "LINKEDIN") return L.liProfile(acc);
   if (acc.platform === "YOUTUBE") {
     const r = await Y.yt.get<{
       items?: {

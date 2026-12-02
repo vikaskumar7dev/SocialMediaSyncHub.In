@@ -103,8 +103,8 @@ export async function disconnectMeta(formData: FormData) {
   const user = await requireUser();
   const conn = await prisma.metaConnection.findFirst({ where: { id: s(formData, "connectionId"), userId: user.id } });
   if (!conn) return;
-  // Revoke the app's access on Facebook too (best effort).
-  await graph.del("me/permissions", decrypt(conn.userTokenEnc)).catch(() => {});
+  // Revoke the app's access on Facebook too (best effort). Only Facebook logins: other providers' tokens must never be sent to Meta.
+  if (conn.kind === "FACEBOOK") await graph.del("me/permissions", decrypt(conn.userTokenEnc)).catch(() => {});
   await prisma.metaConnection.delete({ where: { id: conn.id } });
   await logActivity({ userId: user.id, action: ACTIONS.DISCONNECT, detail: conn.fbUserName });
   revalidatePath("/dashboard", "layout");
@@ -137,6 +137,7 @@ const ComposeSchema = z
       INSTAGRAM: z.string().max(2200, "Instagram caption is too long"),
       THREADS: z.string().max(500, "Threads text can be at most 500 characters"),
       YOUTUBE: z.string().max(5000, "YouTube description is too long"),
+      LINKEDIN: z.string().max(3000, "LinkedIn text can be at most 3,000 characters"),
     }),
     ytTitle: z.string().max(100, "YouTube title can be at most 100 characters"),
     ytPrivacy: z.enum(["public", "unlisted", "private"]),
@@ -180,6 +181,7 @@ export async function createPost(_: FormState, formData: FormData): Promise<Form
       INSTAGRAM: text(formData, "message_INSTAGRAM"),
       THREADS: text(formData, "message_THREADS"),
       YOUTUBE: text(formData, "message_YOUTUBE"),
+      LINKEDIN: text(formData, "message_LINKEDIN"),
     },
     ytTitle: s(formData, "ytTitle"),
     ytPrivacy: s(formData, "ytPrivacy") || "public",
@@ -213,6 +215,7 @@ export async function createPost(_: FormState, formData: FormData): Promise<Form
     message_INSTAGRAM: raw.overrides.INSTAGRAM,
     message_THREADS: raw.overrides.THREADS,
     message_YOUTUBE: raw.overrides.YOUTUBE,
+    message_LINKEDIN: raw.overrides.LINKEDIN,
     ytTitle: raw.ytTitle,
     ytPrivacy: raw.ytPrivacy,
     ytMadeForKids: raw.ytMadeForKids ? "1" : "0",
@@ -267,7 +270,7 @@ export async function createPost(_: FormState, formData: FormData): Promise<Form
       : {}),
   };
   // Each platform can have its own caption; empty override = use the main text.
-  const messageFor = (platform: "FACEBOOK" | "INSTAGRAM" | "THREADS" | "YOUTUBE") => d.overrides[platform].trim() || d.message;
+  const messageFor = (platform: "FACEBOOK" | "INSTAGRAM" | "THREADS" | "YOUTUBE" | "LINKEDIN") => d.overrides[platform].trim() || d.message;
 
   // Per-platform rules (caption length, hashtags, media type/aspect ratio/duration, post type...).
   if (d.mode !== "draft") {
@@ -368,7 +371,12 @@ export async function deletePost(formData: FormData) {
   if (!post) return;
 
   // Facebook posts can be removed from the Page too. Instagram's API doesn't allow deleting media.
-  if (post.status === "PUBLISHED" && post.externalId && post.account.platform === "FACEBOOK" && s(formData, "remote") === "1") {
+  if (
+    post.status === "PUBLISHED" &&
+    post.externalId &&
+    (post.account.platform === "FACEBOOK" || post.account.platform === "LINKEDIN") &&
+    s(formData, "remote") === "1"
+  ) {
     const acc = await getOwnedAccount(user.id, post.accountId);
     try {
       if (acc) await content.deleteFacebookPost(acc, post.externalId);
@@ -388,7 +396,7 @@ export async function deleteLivePost(formData: FormData) {
   const user = await requireUser();
   const acc = await getOwnedAccount(user.id, s(formData, "accountId"));
   const postId = s(formData, "postId");
-  if (!acc || acc.platform !== "FACEBOOK" || !postId) return;
+  if (!acc || (acc.platform !== "FACEBOOK" && acc.platform !== "LINKEDIN") || !postId) return;
   try {
     await content.deleteFacebookPost(acc, postId);
     await prisma.post.deleteMany({ where: { userId: user.id, externalId: postId } });

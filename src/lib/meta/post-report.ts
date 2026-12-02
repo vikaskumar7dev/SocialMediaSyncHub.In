@@ -1,4 +1,5 @@
 import "server-only";
+import { liPostReport } from "@/lib/linkedin/reports";
 import { graph } from "./graph";
 import type { OwnedAccount } from "./accounts";
 import { thumb, videoAnalytics, videoById, watchUrl } from "@/lib/google/youtube";
@@ -13,7 +14,7 @@ export type PostMetric = {
 
 export type PostReport = {
   id: string;
-  platform: "FACEBOOK" | "INSTAGRAM" | "THREADS" | "YOUTUBE";
+  platform: "FACEBOOK" | "INSTAGRAM" | "THREADS" | "YOUTUBE" | "LINKEDIN";
   text: string;
   createdAt: string;
   permalink: string | null;
@@ -110,6 +111,7 @@ type FbPost = {
 } & Record<string, { summary?: { total_count: number } } | unknown>;
 
 export async function getPostReport(acc: OwnedAccount, postId: string): Promise<PostReport> {
+  if (acc.platform === "LINKEDIN") return liPostReport(acc, postId);
   if (acc.platform === "YOUTUBE") {
     const [v, a] = await Promise.all([videoById(postId, acc.token), videoAnalytics(acc.token, postId).catch(() => null)]);
     const views = Number(v.statistics?.viewCount ?? 0);

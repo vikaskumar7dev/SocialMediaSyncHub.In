@@ -1,4 +1,5 @@
 import "server-only";
+import { liAccountMetrics } from "@/lib/linkedin/reports";
 import { MetaApiError, graph, errorMessage } from "./graph";
 import type { OwnedAccount } from "./accounts";
 import { getFeed, type FeedItem } from "./content";
@@ -110,6 +111,21 @@ async function igFollowerSeries(acc: OwnedAccount, days: number): Promise<Metric
 }
 
 export async function getInsightReport(acc: OwnedAccount, days = 28): Promise<InsightReport> {
+  if (acc.platform === "LINKEDIN") {
+    const [ins, posts] = await Promise.all([liAccountMetrics(acc, days), getFeed(acc, 25).catch(() => [] as FeedItem[])]);
+    const cutoff = Date.now() - days * 86400 * 1000;
+    const recent = posts.filter((p) => new Date(p.createdAt).getTime() >= cutoff);
+    const likes = recent.reduce((a, p) => a + p.likes, 0);
+    const comments = recent.reduce((a, p) => a + p.comments, 0);
+    const total = likes + comments;
+    return {
+      metrics: ins.metrics,
+      unavailable: ins.unavailable,
+      posts: recent,
+      engagement: { likes, comments, shares: 0, total, perPost: recent.length ? Math.round((total / recent.length) * 10) / 10 : 0 },
+      topPost: recent.reduce<FeedItem | null>((b, p) => (!b || p.likes + p.comments > b.likes + b.comments ? p : b), null),
+    };
+  }
   if (acc.platform === "YOUTUBE") {
     const [metricsRes, posts] = await Promise.all([
       channelAnalytics(acc.token, days).then(

@@ -71,6 +71,8 @@ enum SocialPlatform {
   INSTAGRAM
   THREADS
   YOUTUBE
+  /// LinkedIn member profile (urn:li:person:…) or company Page (urn:li:organization:…)
+  LINKEDIN
 }
 
 enum ConnectionKind {
@@ -80,6 +82,8 @@ enum ConnectionKind {
   GOOGLE
   /// Instagram API with Instagram Login (no Facebook Page needed)
   INSTAGRAM
+  /// LinkedIn member login (their profile + the company Pages they administer)
+  LINKEDIN
 }
 
 enum PostType {

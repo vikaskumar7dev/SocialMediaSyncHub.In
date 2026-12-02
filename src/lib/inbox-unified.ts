@@ -15,6 +15,7 @@ export const INBOX_TABS = [
   { key: "ig_comments", label: "Instagram comments" },
   { key: "yt_comments", label: "YouTube comments" },
   { key: "threads", label: "Threads replies" },
+  { key: "li_comments", label: "LinkedIn comments" },
   { key: "whatsapp", label: "WhatsApp" },
 ] as const;
 export type InboxTab = (typeof INBOX_TABS)[number]["key"];
@@ -28,7 +29,7 @@ export type InboxItem = {
   accountId: string;
   accountLabel: string;
   accountPicture: string | null;
-  platform: "FACEBOOK" | "INSTAGRAM" | "THREADS" | "YOUTUBE";
+  platform: "FACEBOOK" | "INSTAGRAM" | "THREADS" | "YOUTUBE" | "LINKEDIN";
   author: string;
   text: string;
   at: string;
@@ -75,6 +76,7 @@ const CHANNEL_NAME: Record<Channel, string> = {
   ig_comments: "Instagram comments",
   yt_comments: "YouTube comments",
   threads: "Threads replies",
+  li_comments: "LinkedIn comments",
   whatsapp: "WhatsApp",
 };
 
@@ -199,7 +201,15 @@ async function runLoad(userId: string, scope: Awaited<ReturnType<typeof accountS
 
     // ── Comments ──
     const cChannel: Channel =
-      a.platform === "FACEBOOK" ? "fb_comments" : a.platform === "INSTAGRAM" ? "ig_comments" : a.platform === "YOUTUBE" ? "yt_comments" : "threads";
+      a.platform === "FACEBOOK"
+        ? "fb_comments"
+        : a.platform === "INSTAGRAM"
+          ? "ig_comments"
+          : a.platform === "YOUTUBE"
+            ? "yt_comments"
+            : a.platform === "LINKEDIN"
+              ? "li_comments"
+              : "threads";
     if (a.platform === "YOUTUBE") {
       // One call returns the latest comments across the whole channel.
       jobs.push(
