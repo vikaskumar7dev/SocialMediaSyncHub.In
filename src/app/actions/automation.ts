@@ -52,6 +52,8 @@ const StepSchema = z.discriminatedUnion("type", [
         .min(1)
         .max(60 * 24 * 30)
         .optional(),
+      media: text(500),
+      asReel: z.boolean().optional(),
     }),
   }),
   z.object({
@@ -69,6 +71,36 @@ const StepSchema = z.discriminatedUnion("type", [
         .min(1)
         .max(60 * 24 * 30),
     }),
+  }),
+  z.object({
+    id,
+    type: z.literal("clips.create"),
+    config: z.object({
+      url: z.string().min(1, "Create clips: enter a video link or variable").max(2000),
+      count: z.number().int().min(1).max(10),
+      aspect: z.enum(["9:16", "1:1", "16:9", "original"]),
+      maxSeconds: z.number().int().min(15).max(180),
+    }),
+  }),
+  z.object({
+    id,
+    type: z.literal("image.generate"),
+    config: z.object({ prompt: z.string().min(1, "AI image: describe the image").max(3000), aspect: z.enum(["1:1", "4:5", "9:16", "16:9"]) }),
+  }),
+  z.object({
+    id,
+    type: z.literal("reel.create"),
+    config: z.object({ topic: z.string().min(1, "AI reel: describe the topic").max(1500), seconds: z.number().int().min(15).max(60) }),
+  }),
+  z.object({
+    id,
+    type: z.literal("http.request"),
+    config: z.object({ method: z.enum(["GET", "POST"]), url: z.string().min(1, "HTTP request: enter a URL").max(2000), body: text(8000) }),
+  }),
+  z.object({
+    id,
+    type: z.literal("list.pick"),
+    config: z.object({ items: z.string().min(1, "Pick from a list: add at least one line").max(20000), mode: z.enum(["rotate", "random"]) }),
   }),
 ]);
 
@@ -107,7 +139,7 @@ export async function saveAutomation(payload: string): Promise<SaveResult> {
     return { ok: false, error: "One of the selected accounts wasn't found." };
   }
   const connectorIds = [...new Set(steps.flatMap((st) => (st.type === "connector.send" ? [st.config.connectorId] : [])))];
-  if (connectorIds.length && (await prisma.connector.count({ where: { id: { in: connectorIds }, userId: user.id } })) !== connectorIds.length) {
+  if (connectorIds.length && (await prisma.connector.count({ where: { id: { in: connectorIds }, userId: user.id, type: { not: "yt_cookies" } } })) !== connectorIds.length) {
     return { ok: false, error: "One of the selected connectors wasn't found." };
   }
 
@@ -182,7 +214,7 @@ export async function saveConnector(_prev: ConnectorState, formData: FormData): 
     const fields: Record<string, string> = {};
     for (const [k, v] of formData.entries()) if (k.startsWith("f_")) fields[k.slice(2)] = String(v);
     const { config, hint } = validateConnector(type, fields);
-    const count = await prisma.connector.count({ where: { userId: user.id } });
+    const count = await prisma.connector.count({ where: { userId: user.id, type: { not: "yt_cookies" } } });
     if (count >= 50) return { ok: false, message: "You can have at most 50 connectors." };
     await prisma.connector.create({ data: { userId: user.id, type, name, configEnc: encryptConfig(config), hint } });
     revalidatePath("/dashboard/automations", "layout");

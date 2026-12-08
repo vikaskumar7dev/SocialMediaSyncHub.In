@@ -94,6 +94,14 @@ export async function saveAiPreferences(_prev: PrefState, formData: FormData): P
     if (!key || !model || model.length > 200) throw new Error("A chosen model is no longer available. Pick it again.");
     return ref;
   };
+  const checkMedia = (ref: string, kind: "image" | "voice"): string | null => {
+    if (!ref) return null;
+    const [, keyId, ...rest] = ref.split(":");
+    const key = keys.find((k) => k.id === keyId);
+    const model = rest.join(":");
+    if (!ref.startsWith("key:") || !key || !model) throw new Error(`The chosen ${kind} model is no longer available.`);
+    return ref;
+  };
   try {
     const creativity = s(formData, "creativity");
     const brandVoice = s(formData, "brandVoice").slice(0, 3000) || null;
@@ -103,6 +111,9 @@ export async function saveAiPreferences(_prev: PrefState, formData: FormData): P
       clipModel: check(s(formData, "clipModel")),
       creativity: CREATIVITY.some((c) => c.id === creativity) ? creativity : "balanced",
       brandVoice,
+      imageModel: s(formData, "imageModel") === "none" ? "none" : checkMedia(s(formData, "imageModel"), "image"),
+      voiceModel: s(formData, "voiceModel") === "espeak" ? "espeak" : checkMedia(s(formData, "voiceModel"), "voice"),
+      voiceName: /^[A-Za-z]{2,20}$/.test(s(formData, "voiceName")) ? s(formData, "voiceName") : null,
     };
     await prisma.aiPreference.upsert({ where: { userId: user.id }, create: { userId: user.id, ...data }, update: data });
     revalidatePath(PAGE);

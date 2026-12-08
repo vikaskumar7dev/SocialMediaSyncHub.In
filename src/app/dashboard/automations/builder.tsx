@@ -55,6 +55,16 @@ function defaultConfig(type: StepType): Step["config"] {
       return { connectorId: "", message: "" };
     case "delay":
       return { minutes: 60 };
+    case "clips.create":
+      return { url: "{{rss.link}}", count: 3, aspect: "9:16", maxSeconds: 60 };
+    case "image.generate":
+      return { prompt: "", aspect: "4:5" };
+    case "reel.create":
+      return { topic: "", seconds: 30 };
+    case "http.request":
+      return { method: "GET", url: "", body: "" };
+    case "list.pick":
+      return { items: "", mode: "rotate" };
   }
 }
 
@@ -397,6 +407,145 @@ export function AutomationBuilder({
                       {step.config.mode === "schedule" && (
                         <DurationInput minutes={step.config.delayMinutes ?? 60} onChange={(m) => setStep(i, { delayMinutes: m })} />
                       )}
+                    </div>
+                    <div className="grid gap-2 sm:grid-cols-[1fr_auto] sm:items-end">
+                      <div>
+                        <span className={label}>Media from earlier steps (optional)</span>
+                        {textField(i, "media", step.config.media ?? "", { placeholder: "{{clip.mediaId}} or {{image.mediaId}} or {{reel.mediaId}}" })}
+                      </div>
+                      <label className="flex items-center gap-1.5 pb-1.5 text-[12px] text-slate-700">
+                        <input
+                          type="checkbox"
+                          checked={!!step.config.asReel}
+                          onChange={(e) => setStep(i, { asReel: e.target.checked })}
+                          className="accent-indigo-600"
+                        />
+                        Post a video as a Reel
+                      </label>
+                    </div>
+                  </div>
+                )}
+
+                {step.type === "clips.create" && (
+                  <div className="grid gap-2 sm:grid-cols-[1fr_7rem_8rem_8rem]">
+                    <div>
+                      <span className={label}>Video link</span>
+                      {textField(i, "url", step.config.url, { placeholder: "{{rss.link}} or {{trigger.url}}" })}
+                    </div>
+                    <div>
+                      <span className={label}>Clips</span>
+                      <select value={step.config.count} onChange={(e) => setStep(i, { count: +e.target.value })} className={input}>
+                        {[1, 2, 3, 4, 5].map((n) => (
+                          <option key={n} value={n}>
+                            {n}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <span className={label}>Max length</span>
+                      <select value={step.config.maxSeconds} onChange={(e) => setStep(i, { maxSeconds: +e.target.value })} className={input}>
+                        {[30, 60, 90].map((n) => (
+                          <option key={n} value={n}>
+                            {n} s
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <span className={label}>Format</span>
+                      <select value={step.config.aspect} onChange={(e) => setStep(i, { aspect: e.target.value as "9:16" })} className={input}>
+                        <option value="9:16">9:16</option>
+                        <option value="1:1">1:1</option>
+                        <option value="16:9">16:9</option>
+                        <option value="original">Original</option>
+                      </select>
+                    </div>
+                    <p className="text-[11px] text-slate-500 sm:col-span-4">
+                      Tip: an RSS step with a YouTube channel feed (youtube.com/feeds/videos.xml?channel_id=…) gives {"{{rss.link}}"} for each new video.
+                    </p>
+                  </div>
+                )}
+
+                {step.type === "image.generate" && (
+                  <div className="grid gap-2 sm:grid-cols-[1fr_9rem]">
+                    <div>
+                      <span className={label}>Describe the image</span>
+                      {textField(i, "prompt", step.config.prompt, { rows: 3, placeholder: "A bright flat-lay photo of {{pick.item}} on a marble table" })}
+                    </div>
+                    <div>
+                      <span className={label}>Shape</span>
+                      <select value={step.config.aspect} onChange={(e) => setStep(i, { aspect: e.target.value as "1:1" })} className={input}>
+                        <option value="1:1">1:1</option>
+                        <option value="4:5">4:5</option>
+                        <option value="9:16">9:16</option>
+                        <option value="16:9">16:9</option>
+                      </select>
+                    </div>
+                  </div>
+                )}
+
+                {step.type === "reel.create" && (
+                  <div className="grid gap-2 sm:grid-cols-[1fr_9rem]">
+                    <div>
+                      <span className={label}>What&apos;s the reel about?</span>
+                      {textField(i, "topic", step.config.topic, { rows: 2, placeholder: "3 quick tips about {{pick.item}}" })}
+                    </div>
+                    <div>
+                      <span className={label}>Length</span>
+                      <select value={step.config.seconds} onChange={(e) => setStep(i, { seconds: +e.target.value })} className={input}>
+                        {[15, 30, 45, 60].map((n) => (
+                          <option key={n} value={n}>
+                            {n} s
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <p className="text-[11px] text-slate-500 sm:col-span-2">
+                      Uses your image and voice models from AI → Models &amp; keys. Takes a few minutes; the automation waits.
+                    </p>
+                  </div>
+                )}
+
+                {step.type === "http.request" && (
+                  <div className="space-y-2">
+                    <div className="grid gap-2 sm:grid-cols-[7rem_1fr]">
+                      <div>
+                        <span className={label}>Method</span>
+                        <select value={step.config.method} onChange={(e) => setStep(i, { method: e.target.value as "GET" })} className={input}>
+                          <option>GET</option>
+                          <option>POST</option>
+                        </select>
+                      </div>
+                      <div>
+                        <span className={label}>URL (https)</span>
+                        {textField(i, "url", step.config.url, { placeholder: "https://api.example.com/today?topic={{pick.item}}" })}
+                      </div>
+                    </div>
+                    {step.config.method === "POST" && (
+                      <div>
+                        <span className={label}>JSON body</span>
+                        {textField(i, "body", step.config.body ?? "", { rows: 3, placeholder: '{"text": "{{ai.text}}"}' })}
+                      </div>
+                    )}
+                    <p className="text-[11px] text-slate-500">
+                      Use the answer in later steps: {"{{http.json.fieldName}}"}, {"{{http.text}}"}, {"{{http.status}}"}.
+                    </p>
+                  </div>
+                )}
+
+                {step.type === "list.pick" && (
+                  <div className="grid gap-2 sm:grid-cols-[1fr_9rem]">
+                    <div>
+                      <span className={label}>One item per line</span>
+                      {textField(i, "items", step.config.items, { rows: 5, placeholder: "Chocolate truffle cake\nMango cheesecake\nRed velvet cupcakes" })}
+                    </div>
+                    <div>
+                      <span className={label}>Order</span>
+                      <select value={step.config.mode} onChange={(e) => setStep(i, { mode: e.target.value as "rotate" })} className={input}>
+                        <option value="rotate">Next in order</option>
+                        <option value="random">Random</option>
+                      </select>
                     </div>
                   </div>
                 )}

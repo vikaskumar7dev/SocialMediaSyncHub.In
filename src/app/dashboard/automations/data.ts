@@ -11,7 +11,7 @@ export async function builderData(userId: string): Promise<{ accounts: BuilderAc
       orderBy: [{ platform: "asc" }, { name: "asc" }],
       select: { id: true, name: true, username: true, platform: true },
     }),
-    prisma.connector.findMany({ where: { userId }, orderBy: { createdAt: "asc" }, select: { id: true, name: true, type: true } }),
+    prisma.connector.findMany({ where: { userId, type: { not: "yt_cookies" } }, orderBy: { createdAt: "asc" }, select: { id: true, name: true, type: true } }),
   ]);
   return { accounts, connectors };
 }

@@ -3,14 +3,36 @@
 import { useActionState, useEffect, useRef, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { addAiKey, refreshAiModels, saveAiPreferences } from "@/app/actions/ai";
-import { AI_PROVIDERS, BUILTIN_MODELS, CREATIVITY, TASKS, providerLabel, type AiTask, type ProviderId } from "@/lib/ai-catalog";
+import {
+  AI_PROVIDERS,
+  BUILTIN_MODELS,
+  CREATIVITY,
+  GEMINI_VOICES,
+  OPENAI_VOICES,
+  TASKS,
+  isImageModel,
+  isTextModel,
+  isVoiceModel,
+  providerLabel,
+  type AiTask,
+  type ProviderId,
+} from "@/lib/ai-catalog";
 
 const input =
   "block w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-[13px] text-slate-900 outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20";
 const label = "mb-1 block text-[12px] font-medium text-slate-600";
 
 export type KeyInfo = { id: string; name: string; provider: string; models: string[] };
-export type Prefs = { writingModel: string; replyModel: string; clipModel: string; creativity: string; brandVoice: string };
+export type Prefs = {
+  writingModel: string;
+  replyModel: string;
+  clipModel: string;
+  creativity: string;
+  brandVoice: string;
+  imageModel: string;
+  voiceModel: string;
+  voiceName: string;
+};
 
 /** <select> with built-in models and every connected key's models. */
 function ModelSelect({ name, value, onChange, keys }: { name?: string; value: string; onChange: (v: string) => void; keys: KeyInfo[] }) {
@@ -36,7 +58,7 @@ function ModelSelect({ name, value, onChange, keys }: { name?: string; value: st
           ))}
         </optgroup>
         {keys.map((k) => {
-          const models = k.models.filter((m) => !f || m.toLowerCase().includes(f) || value === `key:${k.id}:${m}`);
+          const models = k.models.filter(isTextModel).filter((m) => !f || m.toLowerCase().includes(f) || value === `key:${k.id}:${m}`);
           return (
             <optgroup key={k.id} label={`${k.name} (${providerLabel(k.provider)})`}>
               {models.slice(0, 300).map((m) => (
@@ -77,6 +99,8 @@ export function PreferencesForm({ initial, keys }: { initial: Prefs; keys: KeyIn
           </div>
         ))}
       </div>
+
+      <MediaModels p={p} set={set} keys={keys} />
 
       <div>
         <span className={label}>Creativity</span>
@@ -290,6 +314,73 @@ export function Playground({ keys }: { keys: KeyInfo[] }) {
         {meta && <span className={`text-[11px] ${meta.startsWith("Error") ? "text-red-600" : "text-slate-500"}`}>{meta}</span>}
       </div>
       {out && <p className="whitespace-pre-wrap rounded-lg bg-slate-50 p-3 text-[13px] text-slate-800 ring-1 ring-slate-100">{out}</p>}
+    </div>
+  );
+}
+
+/** Image and voiceover model choices (used by AI Create, reels and automations). */
+function MediaModels({ p, set, keys }: { p: Prefs; set: (k: keyof Prefs, v: string) => void; keys: KeyInfo[] }) {
+  const imageKeys = keys.map((k) => ({ ...k, models: k.models.filter((m) => isImageModel(k.provider, m)) })).filter((k) => k.models.length);
+  const voiceKeys = keys.map((k) => ({ ...k, models: k.models.filter((m) => isVoiceModel(k.provider, m)) })).filter((k) => k.models.length);
+  const voiceProvider = keys.find((k) => p.voiceModel.startsWith(`key:${k.id}:`))?.provider;
+  const voices = voiceProvider === "openai" ? OPENAI_VOICES : voiceProvider === "google" ? GEMINI_VOICES : [];
+  return (
+    <div className="grid gap-3 lg:grid-cols-3">
+      <div>
+        <span className={label}>Image model</span>
+        <select name="imageModel" value={p.imageModel} onChange={(e) => set("imageModel", e.target.value)} className={input}>
+          <option value="">Auto (first image model on your keys)</option>
+          <option value="none">None (no AI images)</option>
+          {imageKeys.map((k) => (
+            <optgroup key={k.id} label={`${k.name} (${providerLabel(k.provider)})`}>
+              {k.models.map((m) => (
+                <option key={m} value={`key:${k.id}:${m}`}>
+                  {m}
+                </option>
+              ))}
+            </optgroup>
+          ))}
+        </select>
+        <p className="mt-1 text-[11px] text-slate-500">
+          {imageKeys.length ? "AI Create posts, reel scenes and the automation image step." : "Connect an OpenAI or Google Gemini key for images."}
+        </p>
+      </div>
+      <div>
+        <span className={label}>Voiceover</span>
+        <select
+          name="voiceModel"
+          value={p.voiceModel}
+          onChange={(e) => {
+            set("voiceModel", e.target.value);
+            set("voiceName", "");
+          }}
+          className={input}
+        >
+          <option value="">No voiceover (captions only)</option>
+          <option value="espeak">Free robotic voice (espeak)</option>
+          {voiceKeys.map((k) => (
+            <optgroup key={k.id} label={`${k.name} (${providerLabel(k.provider)})`}>
+              {k.models.map((m) => (
+                <option key={m} value={`key:${k.id}:${m}`}>
+                  {m}
+                </option>
+              ))}
+            </optgroup>
+          ))}
+        </select>
+        <p className="mt-1 text-[11px] text-slate-500">Narration for AI reels.</p>
+      </div>
+      <div>
+        <span className={label}>Voice</span>
+        <select name="voiceName" value={p.voiceName} onChange={(e) => set("voiceName", e.target.value)} className={input} disabled={!voices.length}>
+          <option value="">{voices.length ? "Default" : "—"}</option>
+          {voices.map((v) => (
+            <option key={v} value={v}>
+              {v}
+            </option>
+          ))}
+        </select>
+      </div>
     </div>
   );
 }

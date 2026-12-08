@@ -71,7 +71,7 @@ export default function ConnectorsPage() {
 async function List() {
   const user = await requireUser();
   const [connectors, automations] = await Promise.all([
-    prisma.connector.findMany({ where: { userId: user.id }, orderBy: { createdAt: "desc" } }),
+    prisma.connector.findMany({ where: { userId: user.id, type: { not: "yt_cookies" } }, orderBy: { createdAt: "desc" } }),
     prisma.automation.findMany({ where: { userId: user.id }, select: { name: true, steps: true } }),
   ]);
   if (!connectors.length) {

@@ -10,13 +10,9 @@ import { Skeleton } from "@/components/skeleton";
 import { Shell } from "./shell";
 import { UserMenuButton } from "./user-menu";
 
-// Applies the saved sidebar mode before first paint (read by the sb-collapsed / sb-hidden CSS variants).
-const SIDEBAR_BOOT = `try{var m=localStorage.getItem("smsh:sidebar");document.documentElement.dataset.sidebar=(m==="collapsed"||m==="hidden")?m:"expanded"}catch(e){document.documentElement.dataset.sidebar="expanded"}`;
-
 export default function DashboardLayout({ children }: LayoutProps<"/dashboard">) {
   return (
     <>
-      <script dangerouslySetInnerHTML={{ __html: SIDEBAR_BOOT }} />
       <Suspense>
         <NavProgress />
       </Suspense>
@@ -95,6 +91,7 @@ async function SideNav() {
       id: "ai",
       label: "AI studio",
       items: [
+        { href: "/dashboard/create", label: "Create with AI", icon: "pen" },
         { href: "/dashboard/clips", label: "Clips", icon: "scissors" },
         { href: "/dashboard/ai", label: "Models & keys", icon: "sparkle" },
       ],

@@ -25,7 +25,16 @@ export type LogEntry = {
   at: string;
 };
 
-export type StepResult = { status: "ok" } | { status: "delay"; minutes: number } | { status: "stop" } | { status: "failed" };
+export type StepResult =
+  | { status: "ok" }
+  | { status: "delay"; minutes: number }
+  | { status: "stop" }
+  | { status: "failed" }
+  /** The step started a long job (clips, reel): check back after `seconds`. */
+  | { status: "poll"; seconds: number };
+
+/** How long a step may keep polling (clips/reels) before the run gives up: about 2 hours. */
+export const MAX_POLLS = 240;
 
 const RUN_RATE_LIMIT_PER_HOUR = 60;
 
@@ -56,7 +65,9 @@ function buildContext(automation: { name: string; trigger: Trigger }, input: unk
     if (e.status !== "ok" || !e.output) continue;
     (ctx.steps as Record<string, unknown>)[e.stepId] = e.output;
     const ns = e.type.split(".")[0];
-    if (ns === "ai" || ns === "rss" || ns === "post") ctx[ns] = { ...((ctx[ns] as object) ?? {}), ...e.output };
+    const alias: Record<string, string> = { clips: "clip", list: "pick" };
+    const key = alias[ns] ?? ns;
+    if (["ai", "rss", "post", "clip", "image", "reel", "http", "pick"].includes(key)) ctx[key] = { ...((ctx[key] as object) ?? {}), ...e.output };
   }
   return ctx;
 }
@@ -88,7 +99,11 @@ async function runInline(runId: string) {
   const plan = await beginRun(runId);
   if (plan.count < 0) return;
   for (let i = 0; i < plan.count; i++) {
-    const r = await runStepAt(runId, i);
+    let r = await runStepAt(runId, i);
+    for (let polls = 0; r.status === "poll" && polls < MAX_POLLS; polls++) {
+      await new Promise((res) => setTimeout(res, (r as { seconds: number }).seconds * 1000));
+      r = await runStepAt(runId, i);
+    }
     if (r.status === "delay") {
       await new Promise((res) => setTimeout(res, r.minutes * 60_000));
       continue;
@@ -125,8 +140,10 @@ export async function runStepAt(runId: string, index: number): Promise<StepResul
   if (done) return done.status === "ok" ? { status: "ok" } : done.status === "skipped" ? { status: "stop" } : { status: "failed" };
 
   const ctx = buildContext({ name: run.automation.name, trigger: run.automation.trigger as Trigger }, run.input, log);
+  // A long step (clips, reel) re-checks its job instead of starting a new one.
+  const waiting = log.find((e) => e.stepId === step.id && e.status === "waiting")?.output;
   try {
-    const r = await executeStep(step, ctx, { runId, userId: run.userId, automationId: run.automationId });
+    const r = await executeStep(step, ctx, { runId, userId: run.userId, automationId: run.automationId, waiting });
     await appendLog(runId, { stepId: step.id, type: step.type, ...r.log });
     return r.result;
   } catch (e) {
@@ -139,7 +156,13 @@ export async function endRun(runId: string) {
   const run = await prisma.automationRun.findUnique({ where: { id: runId } });
   if (!run || run.finishedAt) return;
   const log = (run.log as LogEntry[] | null) ?? [];
-  const failed = log.find((e) => e.status === "failed");
+  // A step still "waiting" here means it never finished (gave up after MAX_POLLS checks).
+  const failed =
+    log.find((e) => e.status === "failed") ??
+    (() => {
+      const w = log.find((e) => e.status === "waiting");
+      return w ? { ...w, message: `Gave up waiting: ${w.message}` } : undefined;
+    })();
   const skipped = log.find((e) => e.status === "skipped");
   const status = failed ? "FAILED" : skipped ? "SKIPPED" : "SUCCEEDED";
   await prisma.automationRun.update({
@@ -152,7 +175,7 @@ export async function endRun(runId: string) {
 // ─── Step implementations ────────────────────────────────────────────────
 
 type Exec = { result: StepResult; log: Omit<LogEntry, "stepId" | "type" | "at"> };
-type RunInfo = { runId: string; userId: string; automationId: string };
+type RunInfo = { runId: string; userId: string; automationId: string; waiting?: Record<string, unknown> };
 
 async function executeStep(step: Step, ctx: Record<string, unknown>, info: RunInfo): Promise<Exec> {
   switch (step.type) {
@@ -203,7 +226,171 @@ async function executeStep(step: Step, ctx: Record<string, unknown>, info: RunIn
       const minutes = Math.max(1, Math.min(60 * 24 * 30, Math.round(step.config.minutes || 1)));
       return { result: { status: "delay", minutes }, log: { status: "ok", message: `Waited ${minutes} minute(s)` } };
     }
+
+    case "clips.create":
+      return clipsStep(step.config, ctx, info);
+
+    case "image.generate": {
+      const prompt = renderTemplate(step.config.prompt, ctx).trim();
+      if (!prompt) throw new Error("The image prompt is empty.");
+      const [{ generateImage }, { saveGeneratedMedia }] = await Promise.all([import("@/lib/ai-media"), import("@/lib/creative/engine")]);
+      const img = await generateImage(info.userId, prompt, step.config.aspect);
+      const media = await saveGeneratedMedia(info.userId, img.data, `ai-${prompt.slice(0, 40)}`);
+      return { result: { status: "ok" }, log: { status: "ok", message: `Image made with ${img.model}`, output: { mediaId: media.id } } };
+    }
+
+    case "reel.create":
+      return reelStep(step.config, ctx, info);
+
+    case "http.request":
+      return httpStep(step.config, ctx);
+
+    case "list.pick": {
+      const items = step.config.items
+        .split("\n")
+        .map((l) => renderTemplate(l, ctx).trim())
+        .filter(Boolean);
+      if (!items.length) throw new Error("The list is empty.");
+      const a = await prisma.automation.findUniqueOrThrow({ where: { id: info.automationId } });
+      const state = (a.state as { pick?: Record<string, number> } | null) ?? {};
+      const last = state.pick?.[step.id] ?? -1;
+      const index = step.config.mode === "random" ? Math.floor(Math.random() * items.length) : (last + 1) % items.length;
+      await prisma.automation.update({
+        where: { id: a.id },
+        data: { state: { ...state, pick: { ...state.pick, [step.id]: index } } as Prisma.InputJsonValue },
+      });
+      return {
+        result: { status: "ok" },
+        log: { status: "ok", message: `Picked #${index + 1}: ${items[index].slice(0, 100)}`, output: { item: items[index], number: index + 1 } },
+      };
+    }
   }
+}
+
+// Long jobs: start once, then poll ─────────────────────────────────────────
+
+async function clipsStep(cfg: Extract<Step, { type: "clips.create" }>["config"], ctx: Record<string, unknown>, info: RunInfo): Promise<Exec> {
+  const jobId = info.waiting?.jobId as string | undefined;
+  if (!jobId) {
+    const url = renderTemplate(cfg.url, ctx).trim();
+    if (!/^https?:\/\//i.test(url)) throw new Error("Create clips needs a video link (e.g. {{rss.link}} or {{trigger.url}}).");
+    const maxSeconds = Math.max(15, Math.min(180, cfg.maxSeconds || 60));
+    const job = await prisma.clipJob.create({
+      data: {
+        userId: info.userId,
+        title: url.slice(0, 200),
+        sourceUrl: url,
+        options: {
+          count: Math.max(1, Math.min(10, cfg.count || 3)),
+          minSeconds: Math.max(5, Math.round(maxSeconds / 3)),
+          maxSeconds,
+          aspect: cfg.aspect,
+          captions: true,
+        },
+      },
+    });
+    const { startClipJob } = await import("@/lib/clips/engine");
+    await startClipJob(job.id);
+    return { result: { status: "poll", seconds: 30 }, log: { status: "waiting", message: "Clipping started…", output: { jobId: job.id } } };
+  }
+  const j = await prisma.clipJob.findUnique({ where: { id: jobId } });
+  if (!j) throw new Error("The clip job was deleted.");
+  if (j.status === "FAILED") throw new Error(`Clipping failed: ${j.error}`);
+  if (j.status !== "DONE")
+    return {
+      result: { status: "poll", seconds: 30 },
+      log: { status: "waiting", message: `Clipping: ${j.message ?? j.status} (${j.progress}%)`, output: { jobId } },
+    };
+  const clips = ((j.clips as { mediaId?: string; title: string; hook: string; score: number }[] | null) ?? [])
+    .filter((c) => c.mediaId)
+    .sort((a, b) => b.score - a.score);
+  if (!clips.length) throw new Error("No clips were made.");
+  return {
+    result: { status: "ok" },
+    log: {
+      status: "ok",
+      message: `${clips.length} clip(s) ready; best: ${clips[0].title}`,
+      output: { mediaId: clips[0].mediaId, title: clips[0].title, hook: clips[0].hook, ids: clips.map((c) => c.mediaId).join(","), count: clips.length, jobId },
+    },
+  };
+}
+
+async function reelStep(cfg: Extract<Step, { type: "reel.create" }>["config"], ctx: Record<string, unknown>, info: RunInfo): Promise<Exec> {
+  const jobId = info.waiting?.jobId as string | undefined;
+  if (!jobId) {
+    const topic = renderTemplate(cfg.topic, ctx).trim();
+    if (topic.length < 5) throw new Error("Describe the reel's topic (you can use {{rss.title}}, {{pick.item}}…).");
+    const seconds = [15, 30, 45, 60].includes(cfg.seconds) ? cfg.seconds : 30;
+    const job = await prisma.creativeJob.create({
+      data: { userId: info.userId, type: "reel", title: topic.slice(0, 120), input: { topic, seconds, captions: true } },
+    });
+    const { startReel } = await import("@/lib/creative/engine");
+    await startReel(job.id);
+    return { result: { status: "poll", seconds: 30 }, log: { status: "waiting", message: "Reel started…", output: { jobId: job.id } } };
+  }
+  const j = await prisma.creativeJob.findUnique({ where: { id: jobId } });
+  if (!j) throw new Error("The reel job was deleted.");
+  if (j.status === "FAILED") throw new Error(`Reel failed: ${j.error}`);
+  if (j.status !== "DONE")
+    return {
+      result: { status: "poll", seconds: 30 },
+      log: { status: "waiting", message: `Reel: ${j.message ?? j.status} (${j.progress}%)`, output: { jobId } },
+    };
+  const out = (j.output as { mediaId?: string; caption?: string; hashtags?: string; title?: string } | null) ?? {};
+  if (!out.mediaId) throw new Error("The reel has no video.");
+  return {
+    result: { status: "ok" },
+    log: {
+      status: "ok",
+      message: `Reel ready: ${out.title ?? j.title}`,
+      output: { mediaId: out.mediaId, caption: [out.caption, out.hashtags].filter(Boolean).join("\n\n"), title: out.title ?? j.title, jobId },
+    },
+  };
+}
+
+// HTTP request ─────────────────────────────────────────────────────────────
+
+async function httpStep(cfg: Extract<Step, { type: "http.request" }>["config"], ctx: Record<string, unknown>): Promise<Exec> {
+  const raw = renderTemplate(cfg.url, ctx).trim();
+  let u: URL;
+  try {
+    u = new URL(raw);
+  } catch {
+    throw new Error("Enter a valid URL.");
+  }
+  const h = u.hostname.toLowerCase();
+  if (u.protocol !== "https:") throw new Error("HTTP request URLs must use https://");
+  if (
+    h === "localhost" ||
+    /^(127\.|10\.|192\.168\.|169\.254\.|0\.)/.test(h) ||
+    /^172\.(1[6-9]|2\d|3[01])\./.test(h) ||
+    h.startsWith("[") ||
+    h.endsWith(".internal")
+  ) {
+    throw new Error("Private or local addresses can't be called.");
+  }
+  const body = cfg.method === "POST" ? renderTemplate(cfg.body ?? "", ctx) : undefined;
+  const res = await apiFetch(
+    "HTTP request",
+    u.toString(),
+    {
+      method: cfg.method,
+      headers: { Accept: "application/json, text/plain, */*", ...(body ? { "Content-Type": "application/json" } : {}) },
+      body,
+      redirect: "error",
+    },
+    cfg.method === "GET" ? "read" : "write",
+  );
+  const text = (await res.text()).slice(0, 50_000);
+  let json: unknown = null;
+  try {
+    json = JSON.parse(text);
+  } catch {}
+  if (!res.ok) throw new Error(`The API answered ${res.status}: ${text.slice(0, 160)}`);
+  return {
+    result: { status: "ok" },
+    log: { status: "ok", message: `${cfg.method} ${u.hostname} → ${res.status}`, output: { status: res.status, text: text.slice(0, 4000), json } },
+  };
 }
 
 // RSS / Atom ──────────────────────────────────────────────────────────────
@@ -305,8 +492,22 @@ async function postStep(cfg: Extract<Step, { type: "post.create" }>["config"], c
   const link = renderTemplate(cfg.link ?? "", ctx).trim() || undefined;
   const imageUrl = renderTemplate(cfg.imageUrl ?? "", ctx).trim() || undefined;
   if (!cfg.accountIds?.length) throw new Error("Choose at least one account for this step.");
-  if (!message && !link && !imageUrl) throw new Error("The post has no text, link or image.");
   if (imageUrl && !/^https:\/\//i.test(imageUrl)) throw new Error("Image URLs must start with https://");
+
+  // Media made by earlier steps (clips, AI image, AI reel): "{{clip.mediaId}}", "{{clip.ids}}"…
+  const mediaIds = [
+    ...new Set(
+      renderTemplate(cfg.media ?? "", ctx)
+        .split(/[\s,]+/)
+        .filter((x) => /^[\w-]{1,64}$/.test(x)),
+    ),
+  ].slice(0, 10);
+  const mediaRows = mediaIds.length ? await prisma.media.findMany({ where: { id: { in: mediaIds }, userId: info.userId } }) : [];
+  const media = mediaIds.map((id) => mediaRows.find((m) => m.id === id)).filter((m): m is NonNullable<typeof m> => !!m);
+  if (mediaIds.length && !media.length) throw new Error("The media from the earlier step wasn't found.");
+  if (!message && !link && !imageUrl && !media.length) throw new Error("The post has no text, link, image or media.");
+  const postType = cfg.asReel && media.length === 1 && media[0].kind === "VIDEO" ? "REEL" : "FEED";
+  const mediaInfo = media.map((m) => ({ kind: m.kind, mime: m.mime, size: m.size, width: m.width, height: m.height, duration: m.duration }));
 
   const accounts = await prisma.socialAccount.findMany({ where: { id: { in: cfg.accountIds }, userId: info.userId } });
   const batchId = randomBytes(8).toString("hex");
@@ -319,9 +520,13 @@ async function postStep(cfg: Extract<Step, { type: "post.create" }>["config"], c
       notes.push(`${acc.name}: skipped (account ${acc.status.toLowerCase()})`);
       continue;
     }
-    const problems = validateForPlatform(acc.platform as Platform, { message, link, imageUrl, media: [], postType: "FEED" }).filter(
-      (i) => i.level !== "warning",
-    );
+    const problems = validateForPlatform(acc.platform as Platform, {
+      message,
+      link,
+      imageUrl: media.length ? undefined : imageUrl,
+      media: mediaInfo,
+      postType,
+    }).filter((i) => i.level !== "warning");
     if (problems.length) {
       notes.push(`${acc.name}: skipped (${problems[0].message})`);
       continue;
@@ -333,11 +538,12 @@ async function postStep(cfg: Extract<Step, { type: "post.create" }>["config"], c
         batchId,
         message,
         link: link ?? null,
-        imageUrl: imageUrl ?? null,
+        imageUrl: media.length ? null : (imageUrl ?? null),
         status: cfg.mode === "draft" ? "DRAFT" : cfg.mode === "schedule" ? "SCHEDULED" : "PUBLISHING",
         scheduledAt,
-        postType: "FEED",
+        postType,
         options: { automationId: info.automationId, automationRunId: info.runId },
+        ...(media.length ? { media: { create: media.map((m, position) => ({ mediaId: m.id, position })) } } : {}),
       },
     });
     created.push(post.id);

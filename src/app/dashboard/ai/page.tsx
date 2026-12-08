@@ -58,6 +58,9 @@ async function Settings() {
             clipModel: pref?.clipModel ?? "builtin",
             creativity: pref?.creativity ?? "balanced",
             brandVoice: pref?.brandVoice ?? "",
+            imageModel: pref?.imageModel ?? "",
+            voiceModel: pref?.voiceModel ?? "",
+            voiceName: pref?.voiceName ?? "",
           }}
         />
         <Playground keys={keys} />

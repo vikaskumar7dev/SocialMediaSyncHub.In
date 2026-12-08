@@ -5,6 +5,7 @@ import { apiFetch } from "@/lib/http";
 import { createId } from "@/lib/ids";
 import { generateOnce } from "@/lib/ai";
 import { getSandbox } from "@/lib/media-sandbox";
+import { getYoutubeCookies, markYoutubeCookies } from "./cookies";
 import { inspectUpload, readMediaAsBlob, saveMediaFile } from "@/lib/media";
 import { errorMessage } from "@/lib/meta/graph";
 import { UPLOAD_LIMITS, formatBytes } from "@/lib/meta/rules";
@@ -27,10 +28,11 @@ async function update(jobId: string, data: { status?: ClipStatus; progress?: num
   await prisma.clipJob.update({ where: { id: jobId }, data: data as Prisma.ClipJobUpdateInput });
 }
 
-async function sh(script: string, opts: { timeoutMs?: number; sudo?: boolean } = {}) {
+/** Runs a shell script in the media sandbox. `env` passes secrets (e.g. the proxy) without putting them in the command text. */
+async function sh(script: string, opts: { timeoutMs?: number; sudo?: boolean; env?: Record<string, string> } = {}) {
   const sbx = await getSandbox();
   await sbx.extendTimeout(15 * 60_000).catch(() => undefined);
-  const r = await sbx.runCommand({ cmd: "bash", args: ["-c", script], sudo: opts.sudo, timeoutMs: opts.timeoutMs ?? 4 * 60_000 });
+  const r = await sbx.runCommand({ cmd: "bash", args: ["-c", script], sudo: opts.sudo, env: opts.env, timeoutMs: opts.timeoutMs ?? 4 * 60_000 });
   return { code: r.exitCode, out: (await r.stdout()).trim(), err: (await r.stderr()).trim() };
 }
 
@@ -42,6 +44,170 @@ export async function failJob(jobId: string, error: string) {
 }
 
 // ─── 1. Prepare ──────────────────────────────────────────────────────────
+
+/** Prefer a newer yt-dlp installed with YTDLP_UPDATE=pip (in ~/.local/bin) over the Ubuntu package. */
+const YTDLP = `PATH="$HOME/.local/bin:$PATH" yt-dlp`;
+
+const BROWSER_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36";
+const MAX_BYTES = 500 * 1024 * 1024;
+
+/** Share links that have a direct-download form. */
+function directForm(raw: string) {
+  try {
+    const u = new URL(raw);
+    const h = u.hostname.replace(/^www\./, "");
+    const drive = raw.match(/drive\.google\.com\/(?:file\/d\/|open\?id=|uc\?id=)([\w-]{10,})/);
+    if (drive) return `https://drive.usercontent.google.com/download?id=${drive[1]}&export=download&confirm=t`;
+    if (h.endsWith("dropbox.com")) {
+      u.searchParams.set("dl", "1");
+      return u.toString();
+    }
+    if (h === "1drv.ms" || h.endsWith("onedrive.live.com")) return raw.includes("download=1") ? raw : `${raw}${raw.includes("?") ? "&" : "?"}download=1`;
+  } catch {}
+  return raw;
+}
+
+async function hasVideoStream(dir: string) {
+  const r = await sh(`cd ${q(dir)} && test -s source.video && ffprobe -v error -select_streams v:0 -show_entries stream=codec_type -of csv=p=0 source.video`);
+  return r.code === 0 && r.out.includes("video");
+}
+
+// ─── Download proxy (YouTube blocks cloud servers) ───────────────────────
+
+const isYouTube = (url: string) => {
+  try {
+    return /(^|\.)(youtube\.com|youtu\.be|youtube-nocookie\.com)$/.test(new URL(url).hostname.toLowerCase());
+  } catch {
+    return false;
+  }
+};
+
+/**
+ * YTDLP_PROXY (e.g. http://user:pass@host:port or socks5://…): a residential proxy for yt-dlp. Used for YouTube links
+ * only (proxies bill per GB), or for every yt-dlp download with YTDLP_PROXY_ALL=1.
+ */
+export function proxyFor(url: string): string | null {
+  const p = process.env.YTDLP_PROXY?.trim();
+  if (!p || !/^(https?|socks5h?|socks4a?):\/\/\S+$/i.test(p)) return null;
+  return process.env.YTDLP_PROXY_ALL === "1" || isYouTube(url) ? p : null;
+}
+export const youtubeProxyConfigured = () => !!proxyFor("https://www.youtube.com/");
+
+/** yt-dlp's error, translated into something a person can act on. */
+function ytdlpProblem(err: string, usedProxy = false, usedCookies = false) {
+  const e = err.toLowerCase();
+  if (usedProxy && (e.includes("unable to connect to proxy") || e.includes("proxyerror") || e.includes("407") || e.includes("proxy authentication"))) {
+    return "Couldn't connect through the download proxy (YTDLP_PROXY). Check its address, username, password and balance.";
+  }
+  if (e.includes("sign in to confirm") || e.includes("not a bot")) {
+    if (usedCookies) {
+      return "YouTube rejected your saved cookies (they may have expired or been signed out). Export a fresh cookies.txt in a private window and save it again on the Clips page.";
+    }
+    return usedProxy
+      ? "YouTube still blocked this download through the proxy. Add your YouTube cookies on the Clips page, try again, or upload the file."
+      : "YouTube blocks downloads from cloud servers. Add your YouTube cookies on the Clips page (YouTube sign-in), or download the video from YouTube Studio and upload the file.";
+  }
+  if (
+    e.includes("private video") ||
+    e.includes("login required") ||
+    e.includes("requires authentication") ||
+    e.includes("members-only") ||
+    e.includes("log in")
+  ) {
+    return "This video needs a login (private, members-only or age-restricted). Download it yourself and upload the file.";
+  }
+  if (e.includes("unsupported url")) return "That page has no video we can read. Use the video's own page, a direct file link, or upload the file.";
+  if (e.includes("larger than max-filesize") || e.includes("file is larger")) return "The video is larger than 500 MB.";
+  if (e.includes("http error 403"))
+    return "The site refused the download (403). The link may need a login, may have expired, or the site blocks automated downloads. Upload the file instead.";
+  if (e.includes("http error 404")) return "The video wasn't found (404). Check the link.";
+  if (e.includes("geo") && e.includes("restrict")) return "This video isn't available in the server's region.";
+  return `Couldn't download the video: ${
+    err
+      .split("\n")
+      .filter((l) => /error/i.test(l))
+      .pop()
+      ?.replace(/^ERROR:\s*/i, "")
+      .slice(0, 200) || "unknown error"
+  }`;
+}
+
+/**
+ * Gets a video from any link into `${dir}/source.video` (inside the sandbox):
+ *   1. direct download with browser headers (direct files, Drive/Dropbox/OneDrive share links),
+ *   2. otherwise yt-dlp (YouTube, Twitch, TikTok, Vimeo, Facebook, X, Kick, Dailymotion… 1000+ sites),
+ *      recording `liveMinutes` minutes when the link is a live stream.
+ * Returns the video's title when the site provides one.
+ */
+async function downloadFromUrl(jobId: string, userId: string, dir: string, rawUrl: string, liveMinutes: number): Promise<string | null> {
+  if (!/^https?:\/\//i.test(rawUrl)) throw new Error("Enter a video link starting with http:// or https://");
+  const url = directForm(rawUrl);
+  const origin = (() => {
+    try {
+      return new URL(url).origin + "/";
+    } catch {
+      return "";
+    }
+  })();
+
+  // 1. Direct download (skips quickly when the link is an HTML page rather than a file).
+  const direct = await sh(
+    `cd ${q(dir)} && rm -f source.* && curl -fsSL --compressed --max-time 200 --max-filesize ${MAX_BYTES} -A ${q(BROWSER_UA)} -H 'Accept: video/*,application/octet-stream;q=0.9,*/*;q=0.8' -H 'Accept-Language: en-US,en;q=0.9' -e ${q(origin)} -o source.video ${q(url)}`,
+    { timeoutMs: 230_000 },
+  );
+  if (direct.code === 0 && (await hasVideoStream(dir))) return null;
+  if (direct.err.includes("maximum file size")) throw new Error("The video is larger than 500 MB.");
+
+  // 2. yt-dlp: first read the metadata (title, live or not), then download or record.
+  //    The proxy (if any) is passed as $YTP in the environment, never written into the command.
+  //    YouTube sign-in cookies (if saved) go in as $YTC, are written to a temp file and removed when the command ends.
+  const proxy = proxyFor(rawUrl);
+  const cookies = isYouTube(rawUrl) ? await getYoutubeCookies(userId) : null;
+  const env: Record<string, string> = {};
+  if (proxy) env.YTP = proxy;
+  if (cookies) env.YTC = cookies;
+  const pre = cookies ? `CK=$(mktemp) && trap 'rm -f "$CK"' EXIT && printf '%s' "$YTC" > "$CK" && ` : "";
+  const ytdlp = `${pre}${YTDLP}${proxy ? ' --proxy "$YTP"' : ""}${cookies ? ' --cookies "$CK"' : ""}`;
+  const how = [cookies && "signed in", proxy && "through the proxy"].filter(Boolean).join(", ");
+  const fail = (err: string) => {
+    const msg = ytdlpProblem(err, !!proxy, !!cookies);
+    if (cookies) void markYoutubeCookies(userId, /cookies/i.test(msg) ? msg : null).catch(() => undefined);
+    return new Error(msg);
+  };
+  await update(jobId, { message: `Reading the video page${how ? ` (${how})` : ""}…` });
+  const info = await sh(`cd ${q(dir)} && rm -f source.* && ${ytdlp} --no-playlist --no-warnings --js-runtimes node -J ${q(rawUrl)}`, { timeoutMs: 120_000, env });
+  if (info.code !== 0) {
+    // A plain file link the host refused (e.g. 403) isn't a "site" yt-dlp knows: report the HTTP refusal instead.
+    const http = direct.err.match(/returned error: (\d{3})/)?.[1];
+    if (http && /unsupported url/i.test(info.err)) throw new Error(ytdlpProblem(`HTTP Error ${http}`));
+    throw fail(info.err);
+  }
+  let meta: { title?: string; is_live?: boolean; duration?: number } = {};
+  try {
+    meta = JSON.parse(info.out);
+  } catch {}
+
+  if (meta.is_live) {
+    const minutes = Math.max(1, Math.min(30, liveMinutes));
+    await update(jobId, { message: `Recording ${minutes} minute${minutes === 1 ? "" : "s"} of the live stream…` });
+    const rec = await sh(
+      `cd ${q(dir)} && ${pre}S=$(${YTDLP}${proxy ? ' --proxy "$YTP"' : ""}${cookies ? ' --cookies "$CK"' : ""} --no-playlist --no-warnings --js-runtimes node -g -f 'best[height<=1080]/best' ${q(rawUrl)} | head -1) && ffmpeg -hide_banner -loglevel error -y ${proxy && /^https?:/i.test(proxy) ? '-http_proxy "$YTP" ' : ""}-i "$S" -t ${minutes * 60} -c copy -f mp4 source.video`,
+      { timeoutMs: (minutes * 60 + 90) * 1000, env },
+    );
+    if (rec.code !== 0 || !(await hasVideoStream(dir))) throw fail(rec.err || "Recording the live stream failed.");
+    return meta.title ?? null;
+  }
+
+  if (meta.duration && meta.duration > MAX_SOURCE_MINUTES * 60) throw new Error(`The video is longer than ${MAX_SOURCE_MINUTES} minutes.`);
+  await update(jobId, { message: "Downloading the video…" });
+  const dl = await sh(
+    `cd ${q(dir)} && ${ytdlp} --no-playlist --no-warnings --js-runtimes node --max-filesize 500M -f 'bv*[height<=1080][ext=mp4]+ba[ext=m4a]/b[height<=1080][ext=mp4]/bv*[height<=1080]+ba/b[height<=1080]/b' --merge-output-format mp4 -o 'source.%(ext)s' ${q(rawUrl)} && F=$(ls source.* | head -1) && [ "$F" != source.video ] && mv "$F" source.video; true`,
+    { timeoutMs: 280_000, env },
+  );
+  if (!(await hasVideoStream(dir))) throw fail(dl.err || "No video was downloaded.");
+  if (cookies) await markYoutubeCookies(userId, null).catch(() => undefined);
+  return meta.title ?? null;
+}
 
 export async function prepareSource(jobId: string): Promise<boolean> {
   const job = await prisma.clipJob.findUniqueOrThrow({ where: { id: jobId } });
@@ -57,19 +223,9 @@ export async function prepareSource(jobId: string): Promise<boolean> {
       await sbx.writeFiles([{ path: `${dir}/source.${media.ext}`, content: Buffer.from(await (await readMediaAsBlob(media)).arrayBuffer()) }]);
       await sh(`cd ${q(dir)} && mv source.* source.video`);
     } else {
-      const url = job.sourceUrl ?? "";
-      if (!/^https?:\/\//i.test(url)) throw new Error("Enter a direct video link (http or https).");
-      // Runs inside the isolated sandbox. Size-capped; follows redirects; fails on HTTP errors.
-      const r = await sh(
-        `cd ${q(dir)} && curl -fsSL --max-time 230 --max-filesize ${500 * 1024 * 1024} -A 'SocialMediaSyncHub/1.0' -o source.video ${q(url)}`,
-        { timeoutMs: 240_000 },
-      );
-      if (r.code !== 0)
-        throw new Error(
-          r.err.includes("maximum file size")
-            ? "The video is larger than 500 MB."
-            : `Couldn't download the video (${r.err.split("\n").pop()?.slice(0, 160) || `curl exit ${r.code}`}).`,
-        );
+      const title = await downloadFromUrl(jobId, job.userId, dir, job.sourceUrl ?? "", (job.options as ClipOptions).liveMinutes ?? 10);
+      // Use the real video title when the job only had one derived from the URL.
+      if (title && (job.title === "Video" || job.sourceUrl?.includes(job.title))) await update(jobId, { title: title.slice(0, 200) });
     }
 
     const probe = await sh(`cd ${q(dir)} && ffprobe -v error -show_entries format=duration:stream=codec_type -of json source.video`);

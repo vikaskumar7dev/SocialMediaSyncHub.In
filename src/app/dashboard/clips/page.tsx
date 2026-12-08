@@ -11,6 +11,10 @@ import { CardGridSkeleton, SkeletonRegion } from "@/components/skeleton";
 import type { Clip } from "@/lib/clips/types";
 import { AutoRefresh } from "../social/inbox/auto-refresh";
 import { ClipForm } from "./clip-form";
+import { youtubeProxyConfigured } from "@/lib/clips/engine";
+import { youtubeCookiesInfo } from "@/lib/clips/cookies";
+import { YoutubeCookies } from "./youtube-cookies";
+import { SourcesBrowser } from "./sources-browser";
 
 export const metadata: Metadata = { title: "Clips" };
 
@@ -36,17 +40,27 @@ export default function ClipsPage() {
 
 async function Clips() {
   const user = await requireUser();
-  const [jobs, recent, transcribers] = await Promise.all([
+  const [jobs, recent, transcribers, channels, ytCookies] = await Promise.all([
     prisma.clipJob.findMany({ where: { userId: user.id }, orderBy: { createdAt: "desc" }, take: 30 }),
     prisma.media.findMany({ where: { userId: user.id, kind: "VIDEO" }, orderBy: { createdAt: "desc" }, take: 30 }),
     prisma.aiProviderKey.count({ where: { userId: user.id, provider: { in: ["groq", "openai"] } } }),
+    prisma.streamChannel.findMany({
+      where: { userId: user.id },
+      orderBy: { createdAt: "asc" },
+      select: { id: true, platform: true, name: true, pictureUrl: true },
+    }),
+    youtubeCookiesInfo(user.id),
   ]);
   const active = jobs.some((j) => j.status !== "DONE" && j.status !== "FAILED");
 
   return (
     <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_24rem]">
       {active && <AutoRefresh everyMs={4000} href="/dashboard/clips" />}
-      <ClipForm recent={recent.map(serializeMedia)} hasTranscriber={transcribers > 0} />
+      <div className="space-y-4">
+        <ClipForm recent={recent.map(serializeMedia)} hasTranscriber={transcribers > 0} youtubeProxy={youtubeProxyConfigured()} youtubeSignedIn={!!ytCookies} />
+        <YoutubeCookies info={ytCookies} proxy={youtubeProxyConfigured()} />
+        <SourcesBrowser channels={channels} />
+      </div>
       <section className="space-y-2">
         <h2 className="text-sm font-semibold text-slate-900">Your videos</h2>
         {jobs.length === 0 ? (

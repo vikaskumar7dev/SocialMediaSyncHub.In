@@ -75,3 +75,16 @@ export function describeModelRef(ref: string | null | undefined, keys: { id: str
   const [, keyId, ...rest] = ref.split(":");
   return `${rest.join(":")} · ${keys.find((k) => k.id === keyId)?.name ?? "removed key"}`;
 }
+
+// ─── Model kinds (one provider list holds text, image and voice models) ───
+
+const NOT_TEXT = /embed|whisper|tts|dall-e|moderation|image|imagen|audio|realtime|transcribe|speech|rerank|guard|veo|lyria|native-audio/i;
+export const isTextModel = (id: string) => !NOT_TEXT.test(id);
+/** Image generation: OpenAI gpt-image / dall-e, Gemini "…-image" models. */
+export const isImageModel = (provider: string, id: string) =>
+  (provider === "openai" && /^(gpt-image|dall-e)/.test(id)) || (provider === "google" && /image/.test(id) && !/imagen-?[0-2]\b/.test(id));
+/** Text-to-speech: OpenAI tts-1 / gpt-4o-mini-tts, Gemini "…-tts" models. */
+export const isVoiceModel = (provider: string, id: string) => (provider === "openai" && /(^tts-1|-tts)/.test(id)) || (provider === "google" && /-tts/.test(id));
+
+export const OPENAI_VOICES = ["alloy", "ash", "ballad", "coral", "echo", "fable", "nova", "onyx", "sage", "shimmer", "verse"];
+export const GEMINI_VOICES = ["Kore", "Puck", "Charon", "Fenrir", "Aoede", "Leda", "Orus", "Zephyr"];

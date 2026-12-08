@@ -10,6 +10,8 @@ export type ClipOptions = {
   captions: boolean;
   /** Optional guidance for the AI, e.g. "funny moments" or "product tips". */
   focus?: string;
+  /** For live-stream links: how many minutes to record (1–30). */
+  liveMinutes?: number;
 };
 
 export type ClipSegment = { start: number; end: number; text: string };

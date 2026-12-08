@@ -16,10 +16,22 @@ const LENGTHS = [
   { id: "long", label: "45–90 s", min: 45, max: 90 },
 ];
 
-export function ClipForm({ recent, hasTranscriber }: { recent: UploadedMedia[]; hasTranscriber: boolean }) {
+export function ClipForm({
+  recent,
+  hasTranscriber,
+  initialUrl = "",
+  youtubeProxy = false,
+  youtubeSignedIn = false,
+}: {
+  recent: UploadedMedia[];
+  hasTranscriber: boolean;
+  initialUrl?: string;
+  youtubeProxy?: boolean;
+  youtubeSignedIn?: boolean;
+}) {
   const router = useRouter();
   const [state, action, pending] = useActionState(createClipJob, undefined);
-  const [source, setSource] = useState<"upload" | "url">("upload");
+  const [source, setSource] = useState<"upload" | "url">(initialUrl ? "url" : "upload");
   const [media, setMedia] = useState<UploadedMedia[]>([]);
   const [length, setLength] = useState("medium");
   const [aspect, setAspect] = useState<string>(DEFAULT_CLIP_OPTIONS.aspect);
@@ -64,13 +76,42 @@ export function ClipForm({ recent, hasTranscriber }: { recent: UploadedMedia[]; 
           {video && <input type="hidden" name="mediaId" value={video.id} />}
         </div>
       ) : (
-        <div>
-          <span className={label}>Direct video link</span>
-          <input name="url" type="url" placeholder="https://example.com/videos/webinar.mp4" className={input} />
-          <p className="mt-1 text-[11px] text-slate-500">
-            A link straight to a video file (MP4, MOV, WebM; up to 500 MB and {MAX_SOURCE_MINUTES} minutes), e.g. from Google Drive (public), Dropbox (dl=1) or
-            your website. YouTube, TikTok and Instagram page links aren&apos;t supported: download your video there and upload it.
-          </p>
+        <div className="space-y-2">
+          <div>
+            <span className={label}>Video link</span>
+            <input
+              name="url"
+              type="url"
+              defaultValue={initialUrl}
+              placeholder="https://… (YouTube, Twitch, TikTok, Facebook, Drive, Dropbox, any .mp4…)"
+              className={input}
+            />
+            <p className="mt-1 text-[11px] text-slate-500">
+              Any video page or file link: Twitch VODs/clips/live, TikTok, Facebook, X, Kick, Dailymotion, Google Drive, Dropbox, direct MP4/MOV/WebM and 1000+
+              sites (up to 500 MB and {MAX_SOURCE_MINUTES} minutes).{" "}
+              {youtubeSignedIn
+                ? `YouTube links download signed in${youtubeProxy ? " through your proxy" : ""}.`
+                : youtubeProxy
+                  ? "YouTube links go through your download proxy."
+                  : "YouTube blocks cloud downloads unless signed in: add your cookies under YouTube sign-in below."}
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-3 text-[12px] text-slate-600">
+            <label className="flex items-center gap-1.5">
+              If it&apos;s a live stream, record
+              <select name="liveMinutes" defaultValue={10} className="rounded-md border border-slate-300 px-1.5 py-1 text-[12px]">
+                {[2, 5, 10, 15, 20, 30].map((m) => (
+                  <option key={m} value={m}>
+                    {m} min
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
+          <label className="flex items-start gap-2 text-[12px] text-slate-700">
+            <input type="checkbox" name="rights" value="1" required defaultChecked={!!initialUrl} className="mt-0.5 accent-indigo-600" />I own this video or
+            have permission to use it, and downloading it is allowed by the site&apos;s terms.
+          </label>
         </div>
       )}
 

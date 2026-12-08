@@ -5,6 +5,7 @@ import { prisma } from "@/lib/db";
 import { requireUser } from "@/lib/dal";
 import { errorMessage } from "@/lib/meta/graph";
 import { startClipJob } from "@/lib/clips/engine";
+import { removeYoutubeCookies, saveYoutubeCookies } from "@/lib/clips/cookies";
 import { ASPECTS, type ClipOptions } from "@/lib/clips/types";
 import type { Prisma } from "@/generated/prisma/client";
 
@@ -13,21 +14,6 @@ const n = (fd: FormData, k: string, min: number, max: number, def: number) => {
   const v = Number(fd.get(k));
   return Number.isFinite(v) ? Math.max(min, Math.min(max, Math.round(v))) : def;
 };
-
-/** Streaming-site page links can't be downloaded (and doing so would break those sites' terms). */
-function pageLinkProblem(url: string) {
-  let host = "";
-  try {
-    host = new URL(url).hostname.replace(/^www\./, "").toLowerCase();
-  } catch {
-    return "Enter a valid link.";
-  }
-  if (/(^|\.)(youtube\.com|youtu\.be)$/.test(host))
-    return "YouTube page links can't be downloaded. For your own videos: YouTube Studio → Content → ⋮ → Download, then upload the file here.";
-  if (/(^|\.)(tiktok\.com|instagram\.com|facebook\.com|fb\.watch|x\.com|twitter\.com|vimeo\.com)$/.test(host))
-    return "That's a page link, not a video file. Download your video from that app, then upload it here, or use a direct link to an .mp4/.mov file.";
-  return null;
-}
 
 export type ClipFormState = { ok?: boolean; error?: string; id?: string } | undefined;
 
@@ -43,9 +29,9 @@ export async function createClipJob(_prev: ClipFormState, formData: FormData): P
     if (!media || media.kind !== "VIDEO") return { ok: false, error: "Choose a video (not a photo)." };
     title ||= media.originalName.replace(/\.[^.]+$/, "");
   } else {
-    if (!/^https?:\/\//i.test(url) || url.length > 2000) return { ok: false, error: "Enter a direct video link starting with https://" };
-    const problem = pageLinkProblem(url);
-    if (problem) return { ok: false, error: problem };
+    if (!/^https?:\/\//i.test(url) || url.length > 2000) return { ok: false, error: "Enter a video link starting with http:// or https://" };
+    // Downloading from other sites is the user's call; make sure they confirm the rights.
+    if (s(formData, "rights") !== "1") return { ok: false, error: "Confirm that you own this video or have permission to use it." };
     let file = new URL(url).pathname.split("/").pop() || "Video";
     try {
       file = decodeURIComponent(file);
@@ -61,6 +47,7 @@ export async function createClipJob(_prev: ClipFormState, formData: FormData): P
     aspect: (ASPECTS.find((a) => a.id === s(formData, "aspect"))?.id ?? "9:16") as ClipOptions["aspect"],
     captions: s(formData, "captions") !== "0",
     focus: s(formData, "focus").slice(0, 300) || undefined,
+    liveMinutes: n(formData, "liveMinutes", 1, 30, 10),
   };
 
   const running = await prisma.clipJob.count({ where: { userId: user.id, status: { notIn: ["DONE", "FAILED"] } } });
@@ -81,5 +68,92 @@ export async function createClipJob(_prev: ClipFormState, formData: FormData): P
 export async function deleteClipJob(formData: FormData) {
   const user = await requireUser();
   await prisma.clipJob.deleteMany({ where: { id: s(formData, "id"), userId: user.id } });
+  revalidatePath("/dashboard/clips");
+}
+
+// ─── Followed streaming channels ─────────────────────────────────────────
+
+export type ChannelState = { ok?: boolean; message?: string } | undefined;
+
+export async function followChannel(_prev: ChannelState, formData: FormData): Promise<ChannelState> {
+  const user = await requireUser();
+  const platform = s(formData, "platform");
+  const input = s(formData, "channel").slice(0, 200);
+  if (!input) return { ok: false, message: "Enter a channel." };
+  if ((await prisma.streamChannel.count({ where: { userId: user.id } })) >= 30) return { ok: false, message: "You can follow at most 30 channels." };
+  try {
+    const { anyGoogleToken, twitchUser, youtubeChannelByHandle } = await import("@/lib/clips/sources");
+    if (platform === "twitch") {
+      const login = input
+        .replace(/^https?:\/\/(www\.)?twitch\.tv\//i, "")
+        .split(/[/?#]/)[0]
+        .toLowerCase();
+      if (!/^\w{3,25}$/.test(login)) return { ok: false, message: "Enter a Twitch channel name, e.g. shroud or https://twitch.tv/shroud" };
+      const u = await twitchUser(login);
+      if (!u) return { ok: false, message: `No Twitch channel “${login}”.` };
+      await prisma.streamChannel.upsert({
+        where: { userId_platform_externalId: { userId: user.id, platform: "twitch", externalId: u.login } },
+        create: { userId: user.id, platform: "twitch", externalId: u.login, name: u.display_name, handle: u.login, pictureUrl: u.profile_image_url },
+        update: { name: u.display_name, pictureUrl: u.profile_image_url },
+      });
+      revalidatePath("/dashboard/clips");
+      return { ok: true, message: `Following ${u.display_name} on Twitch.` };
+    }
+    if (platform === "youtube") {
+      const token = await anyGoogleToken(user.id);
+      if (!token) return { ok: false, message: "Connect a YouTube channel first (Connections); it's used to read public channels." };
+      const ch = await youtubeChannelByHandle(token, input);
+      if (!ch) return { ok: false, message: "YouTube channel not found. Use its @handle or channel URL." };
+      await prisma.streamChannel.upsert({
+        where: { userId_platform_externalId: { userId: user.id, platform: "youtube", externalId: ch.id } },
+        create: {
+          userId: user.id,
+          platform: "youtube",
+          externalId: ch.id,
+          name: ch.snippet.title,
+          handle: ch.snippet.customUrl ?? null,
+          pictureUrl: ch.snippet.thumbnails?.default?.url ?? null,
+        },
+        update: { name: ch.snippet.title, pictureUrl: ch.snippet.thumbnails?.default?.url ?? null },
+      });
+      revalidatePath("/dashboard/clips");
+      return { ok: true, message: `Following ${ch.snippet.title} on YouTube.` };
+    }
+    return { ok: false, message: "Choose YouTube or Twitch." };
+  } catch (e) {
+    return { ok: false, message: errorMessage(e) };
+  }
+}
+
+export async function unfollowChannel(formData: FormData) {
+  const user = await requireUser();
+  await prisma.streamChannel.deleteMany({ where: { id: s(formData, "id"), userId: user.id } });
+  revalidatePath("/dashboard/clips");
+}
+
+export type CookiesState = { ok?: boolean; message?: string } | undefined;
+
+/** Saves a YouTube cookies.txt (uploaded file or pasted text) for signed-in downloads. */
+export async function saveYoutubeCookiesAction(_prev: CookiesState, formData: FormData): Promise<CookiesState> {
+  const user = await requireUser();
+  const file = formData.get("file");
+  let raw = s(formData, "text");
+  if (file instanceof File && file.size > 0) {
+    if (file.size > 2_000_000) return { ok: false, message: "That file is too big for a cookies.txt." };
+    raw = await file.text();
+  }
+  if (!raw) return { ok: false, message: "Choose your cookies.txt file." };
+  try {
+    await saveYoutubeCookies(user.id, raw);
+  } catch (e) {
+    return { ok: false, message: e instanceof Error ? e.message : "Couldn't save the cookies." };
+  }
+  revalidatePath("/dashboard/clips");
+  return { ok: true, message: "Saved. YouTube links now download signed in." };
+}
+
+export async function removeYoutubeCookiesAction() {
+  const user = await requireUser();
+  await removeYoutubeCookies(user.id);
   revalidatePath("/dashboard/clips");
 }

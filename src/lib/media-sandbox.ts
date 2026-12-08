@@ -41,11 +41,20 @@ export async function getSandbox() {
         cmd: "sh",
         args: [
           "-c",
-          "command -v ffmpeg >/dev/null || (DEBIAN_FRONTEND=noninteractive apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq ffmpeg >/dev/null); mkdir -p /data/jobs /data/cache && chmod 1777 /data/jobs /data/cache && find /data/cache -type f -mmin +1440 -delete; command -v ffmpeg",
+          // ffmpeg (video), yt-dlp (downloads from video sites), espeak-ng (free fallback voice): all from Ubuntu's official repository.
+          "(command -v ffmpeg && command -v yt-dlp && command -v espeak-ng) >/dev/null || (DEBIAN_FRONTEND=noninteractive apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq ffmpeg yt-dlp espeak-ng >/dev/null); mkdir -p /data/jobs /data/cache && chmod 1777 /data/jobs /data/cache && find /data/cache -type f -mmin +1440 -delete; command -v ffmpeg",
         ],
         sudo: true,
       });
       if (r.exitCode !== 0) throw new Error(`Couldn't prepare the media sandbox: ${(await r.stderr()).slice(-300)}`);
+      // Opt-in: Ubuntu's yt-dlp lags behind sites like Vimeo. YTDLP_UPDATE=pip installs the latest yt-dlp from PyPI
+      // into the sandbox (put first on PATH). Off by default because it pulls third-party code at runtime.
+      if (process.env.YTDLP_UPDATE === "pip") {
+        await sbx.runCommand({
+          cmd: "bash",
+          args: ["-c", "python3 -m pip install --quiet --user --upgrade --break-system-packages 'yt-dlp[default]' && mkdir -p ~/.local/bin"],
+        });
+      }
       return sbx;
     })();
     ready.catch(() => (ready = null));

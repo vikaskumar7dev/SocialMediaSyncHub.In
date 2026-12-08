@@ -74,7 +74,7 @@ async function post(url: string, body: unknown, headers: Record<string, string> 
 
 /** Sends a text message (and structured data for webhooks) through a stored connector. */
 export async function sendToConnector(userId: string, connectorId: string, text: string, data: Record<string, unknown> = {}) {
-  const c = await prisma.connector.findFirst({ where: { id: connectorId, userId } });
+  const c = await prisma.connector.findFirst({ where: { id: connectorId, userId, type: { not: "yt_cookies" } } });
   if (!c) throw new Error("Connector not found (it may have been deleted).");
   const cfg = readConfig(c.configEnc);
   const message = text.trim() || "(empty message)";

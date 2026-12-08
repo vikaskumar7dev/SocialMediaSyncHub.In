@@ -38,6 +38,8 @@ model User {
   aiKeys          AiProviderKey[]
   aiPreference    AiPreference?
   clipJobs        ClipJob[]
+  streamChannels  StreamChannel[]
+  creativeJobs    CreativeJob[]
 
   /// Admin users list (newest first).
   @@index([createdAt])
@@ -455,6 +457,11 @@ model AiPreference {
   creativity   String   @default("balanced") @db.VarChar(16)
   /// Business description, audience, tone, words to use/avoid: added to every AI request.
   brandVoice   String?  @db.Text
+  /// "key:<keyId>:<model>" for image generation (OpenAI gpt-image, Gemini image).
+  imageModel   String?  @db.VarChar(300)
+  /// "key:<keyId>:<model>" for voiceovers (OpenAI TTS, Gemini TTS), or "espeak" (free, robotic).
+  voiceModel   String?  @db.VarChar(300)
+  voiceName    String?  @db.VarChar(40)
   updatedAt    DateTime @updatedAt
 
   user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
@@ -480,6 +487,49 @@ model ClipJob {
   transcript    Json?
   /// [{ start, end, title, hook, reason, score, mediaId?, error? }]
   clips         Json?
+  error         String?   @db.Text
+  workflowRunId String?   @db.VarChar(64)
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+  finishedAt    DateTime?
+
+  user          User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, createdAt])
+}
+
+/// A streaming channel the user follows for clipping (Twitch login, or any YouTube channel).
+model StreamChannel {
+  id         String   @id @default(cuid())
+  userId     String
+  /// "twitch" | "youtube"
+  platform   String   @db.VarChar(16)
+  /// Twitch login / YouTube channel ID
+  externalId String   @db.VarChar(100)
+  name       String   @db.VarChar(200)
+  handle     String?  @db.VarChar(100)
+  pictureUrl String?  @db.Text
+  createdAt  DateTime @default(now())
+
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, platform, externalId])
+}
+
+/// AI-made content: a full post (caption + image) or a reel (script → images → voiceover → video).
+model CreativeJob {
+  id            String    @id @default(cuid())
+  userId        String
+  /// "reel" | "image"
+  type          String    @db.VarChar(16)
+  title         String    @db.VarChar(200)
+  /// QUEUED, SCRIPTING, IMAGES, VOICE, RENDERING, DONE, FAILED
+  status        String    @default("QUEUED") @db.VarChar(16)
+  progress      Int       @default(0)
+  message       String?   @db.VarChar(300)
+  input         Json
+  /// { script, caption, hashtags, mediaId, sceneMediaIds… }
+  output        Json?
   error         String?   @db.Text
   workflowRunId String?   @db.VarChar(64)
   createdAt     DateTime  @default(now())

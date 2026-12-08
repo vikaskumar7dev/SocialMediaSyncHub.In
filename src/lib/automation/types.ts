@@ -20,7 +20,18 @@ export const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 
 // ─── Steps ───────────────────────────────────────────────────────────────
 
-export type StepType = "ai.generate" | "rss.fetch" | "filter" | "post.create" | "connector.send" | "delay";
+export type StepType =
+  | "ai.generate"
+  | "rss.fetch"
+  | "filter"
+  | "post.create"
+  | "connector.send"
+  | "delay"
+  | "clips.create"
+  | "image.generate"
+  | "reel.create"
+  | "http.request"
+  | "list.pick";
 
 export type Step =
   | { id: string; type: "ai.generate"; config: { prompt: string; tone?: string } }
@@ -29,10 +40,26 @@ export type Step =
   | {
       id: string;
       type: "post.create";
-      config: { accountIds: string[]; message: string; link?: string; imageUrl?: string; mode: "now" | "draft" | "schedule"; delayMinutes?: number };
+      config: {
+        accountIds: string[];
+        message: string;
+        link?: string;
+        imageUrl?: string;
+        mode: "now" | "draft" | "schedule";
+        delayMinutes?: number;
+        /** Media IDs from earlier steps, e.g. "{{clip.mediaId}}" or "{{image.mediaId}}". */
+        media?: string;
+        /** Post a single video as a Reel (Instagram/Facebook). */
+        asReel?: boolean;
+      };
     }
   | { id: string; type: "connector.send"; config: { connectorId: string; message: string } }
-  | { id: string; type: "delay"; config: { minutes: number } };
+  | { id: string; type: "delay"; config: { minutes: number } }
+  | { id: string; type: "clips.create"; config: { url: string; count: number; aspect: "9:16" | "1:1" | "16:9" | "original"; maxSeconds: number } }
+  | { id: string; type: "image.generate"; config: { prompt: string; aspect: "1:1" | "4:5" | "9:16" | "16:9" } }
+  | { id: string; type: "reel.create"; config: { topic: string; seconds: number } }
+  | { id: string; type: "http.request"; config: { method: "GET" | "POST"; url: string; body?: string } }
+  | { id: string; type: "list.pick"; config: { items: string; mode: "rotate" | "random" } };
 
 export const STEP_TYPES: { type: StepType; label: string; description: string; outputs: string[] }[] = [
   { type: "ai.generate", label: "AI: write text", description: "Write a caption, summary or message with AI.", outputs: ["ai.text"] },
@@ -56,6 +83,31 @@ export const STEP_TYPES: { type: StepType; label: string; description: string; o
     outputs: [],
   },
   { type: "delay", label: "Wait", description: "Pause before the next step (minutes, hours or days).", outputs: [] },
+  {
+    type: "clips.create",
+    label: "Create clips",
+    description: "Cut the best moments of a video (link from a feed or trigger) into short clips. Waits until they're ready.",
+    outputs: ["clip.mediaId", "clip.title", "clip.hook", "clip.ids", "clip.count"],
+  },
+  { type: "image.generate", label: "AI: image", description: "Generate an image with your image model.", outputs: ["image.mediaId"] },
+  {
+    type: "reel.create",
+    label: "AI: reel",
+    description: "Make a finished 9:16 reel (script, images, voiceover, captions). Waits until ready.",
+    outputs: ["reel.mediaId", "reel.caption", "reel.title"],
+  },
+  {
+    type: "http.request",
+    label: "HTTP request",
+    description: "Call any API (GET/POST JSON) and use its answer.",
+    outputs: ["http.status", "http.text", "http.json"],
+  },
+  {
+    type: "list.pick",
+    label: "Pick from a list",
+    description: "Take the next (or a random) line from your list: ideas, quotes, products…",
+    outputs: ["pick.item", "pick.number"],
+  },
 ];
 
 export const BASE_VARS = ["now.date", "now.time", "now.weekday", "automation.name", "trigger.text"];

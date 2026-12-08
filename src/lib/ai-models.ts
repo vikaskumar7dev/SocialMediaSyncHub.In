@@ -148,7 +148,6 @@ export async function listProviderModels(provider: ProviderId, apiKey: string, b
   } else {
     ids = (body.data ?? []).map((m) => m.id);
   }
-  // Text models only, where the provider mixes in image/audio/embedding models.
-  const skip = /embed|whisper|tts|dall-e|moderation|image|audio|realtime|transcribe|speech|rerank|guard/i;
-  return [...new Set(ids.filter((id) => id && !skip.test(id)))].sort().slice(0, 500);
+  // Keep every model; the settings page filters text / image / voice models per job (see ai-catalog).
+  return [...new Set(ids.filter(Boolean))].sort().slice(0, 600);
 }
