@@ -1,6 +1,21 @@
 // AI providers users can connect with their own API key. Shared by the settings UI and the server.
 
-export type ProviderId = "openai" | "anthropic" | "google" | "groq" | "openrouter" | "deepseek" | "mistral" | "xai" | "together" | "custom";
+export type ProviderId =
+  | "openai"
+  | "anthropic"
+  | "google"
+  | "groq"
+  | "openrouter"
+  | "deepseek"
+  | "mistral"
+  | "xai"
+  | "together"
+  | "custom"
+  | "fal"
+  | "elevenlabs"
+  | "pexels"
+  | "pixabay"
+  | "unsplash";
 export type AiTask = "writing" | "replies" | "clips";
 export type Creativity = "precise" | "balanced" | "creative";
 
@@ -12,6 +27,8 @@ export const AI_PROVIDERS: {
   keyUrl: string;
   keyHint: string;
   note?: string;
+  /** Media connector (video, voice or stock), not a text model provider. */
+  media?: boolean;
 }[] = [
   { id: "openai", label: "OpenAI", keyUrl: "https://platform.openai.com/api-keys", keyHint: "sk-…" },
   { id: "anthropic", label: "Anthropic (Claude)", keyUrl: "https://console.anthropic.com/settings/keys", keyHint: "sk-ant-…" },
@@ -42,6 +59,46 @@ export const AI_PROVIDERS: {
     keyUrl: "",
     keyHint: "…",
     note: "Any provider with an OpenAI-compatible /v1 API (e.g. Fireworks, Perplexity, a hosted Ollama).",
+  },
+  {
+    id: "fal",
+    label: "fal.ai (video & image models)",
+    keyUrl: "https://fal.ai/dashboard/keys",
+    keyHint: "key-id:secret",
+    note: "Video models: Kling, Wan, LTX, Hailuo, Veo… Used by Video Studio.",
+    media: true,
+  },
+  {
+    id: "elevenlabs",
+    label: "ElevenLabs (voices & sound effects)",
+    keyUrl: "https://elevenlabs.io/app/settings/api-keys",
+    keyHint: "sk_…",
+    note: "Natural voiceovers and AI sound effects. Has a free tier.",
+    media: true,
+  },
+  {
+    id: "pexels",
+    label: "Pexels (free stock video)",
+    keyUrl: "https://www.pexels.com/api/new/",
+    keyHint: "…",
+    note: "Free stock footage and photos for Video Studio.",
+    media: true,
+  },
+  {
+    id: "pixabay",
+    label: "Pixabay (free stock video)",
+    keyUrl: "https://pixabay.com/api/docs/",
+    keyHint: "…",
+    note: "Free stock footage, photos and drawn illustrations (great for cartoon stories).",
+    media: true,
+  },
+  {
+    id: "unsplash",
+    label: "Unsplash (free stock photos)",
+    keyUrl: "https://unsplash.com/oauth/applications",
+    keyHint: "Access Key",
+    note: "High-quality free photos. Openverse (openly licensed images) is always used too and needs no key.",
+    media: true,
   },
 ];
 
@@ -78,13 +135,16 @@ export function describeModelRef(ref: string | null | undefined, keys: { id: str
 
 // ─── Model kinds (one provider list holds text, image and voice models) ───
 
-const NOT_TEXT = /embed|whisper|tts|dall-e|moderation|image|imagen|audio|realtime|transcribe|speech|rerank|guard|veo|lyria|native-audio/i;
+const NOT_TEXT = /embed|whisper|tts|dall-e|moderation|image|imagen|audio|realtime|transcribe|speech|rerank|guard|veo|lyria|native-audio|sora|^fal-ai\/|^eleven_|-stock$/i;
 export const isTextModel = (id: string) => !NOT_TEXT.test(id);
 /** Image generation: OpenAI gpt-image / dall-e, Gemini "…-image" models. */
 export const isImageModel = (provider: string, id: string) =>
   (provider === "openai" && /^(gpt-image|dall-e)/.test(id)) || (provider === "google" && /image/.test(id) && !/imagen-?[0-2]\b/.test(id));
 /** Text-to-speech: OpenAI tts-1 / gpt-4o-mini-tts, Gemini "…-tts" models. */
-export const isVoiceModel = (provider: string, id: string) => (provider === "openai" && /(^tts-1|-tts)/.test(id)) || (provider === "google" && /-tts/.test(id));
+export const isVoiceModel = (provider: string, id: string) =>
+  (provider === "openai" && /(^tts-1|-tts)/.test(id)) ||
+  (provider === "google" && /-tts/.test(id)) ||
+  (provider === "elevenlabs" && /^eleven_(multilingual|flash|turbo|v3)/.test(id));
 
 export const OPENAI_VOICES = ["alloy", "ash", "ballad", "coral", "echo", "fable", "nova", "onyx", "sage", "shimmer", "verse"];
 export const GEMINI_VOICES = ["Kore", "Puck", "Charon", "Fenrir", "Aoede", "Leda", "Orus", "Zephyr"];

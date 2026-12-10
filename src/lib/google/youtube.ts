@@ -137,12 +137,18 @@ const qs = (p: Params) => {
 };
 const YT = "https://www.googleapis.com/youtube/v3";
 
+/** Public reads can use a server API key instead of a user's login: pass "key:<API key>" as the token. */
 const ytGet = async <T>(path: string, token: string, params: Params = {}) =>
   handle<T>(
-    await gFetch(`${YT}/${path}?${qs(params)}`, {
-      headers: { Authorization: `Bearer ${token}` },
-    }),
+    token.startsWith("key:")
+      ? await gFetch(`${YT}/${path}?${qs({ ...params, key: token.slice(4) })}`)
+      : await gFetch(`${YT}/${path}?${qs(params)}`, {
+          headers: { Authorization: `Bearer ${token}` },
+        }),
   );
+
+/** Google said the saved login can't be refreshed any more: the user has to connect YouTube again. */
+export const isRevokedGoogleLogin = (e: unknown) => /expired or revoked|invalid_grant|reconnect youtube/i.test(String((e as Error)?.message ?? e));
 
 export const yt = {
   get: ytGet,

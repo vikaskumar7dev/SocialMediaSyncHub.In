@@ -7,7 +7,7 @@ import { prisma } from "@/lib/db";
 import { isBlobStorageEnabled } from "@/lib/media";
 import { UPLOAD_LIMITS, formatBytes } from "@/lib/meta/rules";
 
-const ALLOWED_EXT = new Set(["jpg", "png", "gif", "mp4", "mov"]);
+const ALLOWED_EXT = new Set(["jpg", "png", "gif", "mp4", "mov", "mp3", "m4a", "wav", "ogg"]);
 
 export async function GET() {
   const user = await getCurrentUser();
@@ -47,7 +47,7 @@ export async function POST(req: NextRequest) {
         const token = await issueSignedToken({
           pathname,
           operations: ["put"],
-          allowedContentTypes: [...UPLOAD_LIMITS.imageMimes, ...UPLOAD_LIMITS.videoMimes],
+          allowedContentTypes: [...UPLOAD_LIMITS.imageMimes, ...UPLOAD_LIMITS.videoMimes, ...UPLOAD_LIMITS.audioMimes],
           maximumSizeInBytes,
         });
         return {

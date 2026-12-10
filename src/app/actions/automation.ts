@@ -94,6 +94,18 @@ const StepSchema = z.discriminatedUnion("type", [
   }),
   z.object({
     id,
+    type: z.literal("video.create"),
+    config: z.object({
+      topic: z.string().min(1, "AI video: describe the topic").max(1500),
+      templateId: z.string().min(1).max(40),
+      themeId: z.string().min(1).max(40),
+      source: z.enum(["motion", "stock", "ai-image"]),
+      seconds: z.number().int().min(15).max(120),
+      voice: z.enum(["default", "espeak", "none"]),
+    }),
+  }),
+  z.object({
+    id,
     type: z.literal("http.request"),
     config: z.object({ method: z.enum(["GET", "POST"]), url: z.string().min(1, "HTTP request: enter a URL").max(2000), body: text(8000) }),
   }),

@@ -47,6 +47,8 @@ export function SourcesBrowser({ channels }: { channels: Channel[] }) {
   const [error, setError] = useState<string | null>(null);
   const [follow, followAction, following] = useActionState(followChannel, undefined);
   const [, startUnfollow] = useTransition();
+  const [followPlatform, setFollowPlatform] = useState("youtube");
+  const [followText, setFollowText] = useState("");
 
   const load = () => setVersion((v) => v + 1);
   useEffect(() => {
@@ -64,7 +66,10 @@ export function SourcesBrowser({ channels }: { channels: Channel[] }) {
   const [seenFollow, setSeenFollow] = useState(follow);
   if (follow !== seenFollow) {
     setSeenFollow(follow);
-    if (follow?.ok) setVersion((v) => v + 1);
+    if (follow?.ok) {
+      setVersion((v) => v + 1);
+      setFollowText("");
+    }
   }
 
   const items = useMemo(() => {
@@ -190,22 +195,57 @@ export function SourcesBrowser({ channels }: { channels: Channel[] }) {
       <div className="space-y-2 border-t border-slate-100 pt-3">
         <p className="text-[12px] font-semibold text-slate-800">Follow more channels</p>
         <form action={followAction} className="flex flex-wrap gap-1.5">
-          <select name="platform" defaultValue="twitch" className="rounded-md border border-slate-300 px-2 py-1 text-[12px]">
-            <option value="twitch">Twitch</option>
+          <select
+            name="platform"
+            value={followPlatform}
+            onChange={(e) => setFollowPlatform(e.target.value)}
+            className="rounded-md border border-slate-300 px-2 py-1 text-[12px]"
+          >
             <option value="youtube">YouTube</option>
+            <option value="twitch">Twitch</option>
           </select>
           <input
             name="channel"
             required
-            placeholder="channel name, @handle or URL"
+            value={followText}
+            onChange={(e) => setFollowText(e.target.value)}
+            placeholder={followPlatform === "youtube" ? "search a channel name (e.g. MrBeast), @handle or URL" : "channel name or URL (e.g. shroud)"}
             className="min-w-0 flex-1 rounded-md border border-slate-300 px-2 py-1 text-[12px]"
           />
           <button disabled={following} className="rounded-md bg-slate-800 px-2.5 py-1 text-[12px] font-semibold text-white disabled:opacity-50">
-            {following ? "Adding…" : "Follow"}
+            {following ? "Searching…" : followPlatform === "youtube" ? "Search / Follow" : "Follow"}
           </button>
+          {follow?.choices && follow.choices.length > 0 && (
+            <div className="grid w-full gap-1.5 sm:grid-cols-2">
+              {follow.choices.map((c) => (
+                <button
+                  key={c.id}
+                  name="pick"
+                  value={c.id}
+                  formNoValidate
+                  disabled={following}
+                  className="flex items-center gap-2 rounded-md border border-slate-200 bg-white px-2 py-1.5 text-left text-[12px] hover:border-slate-400 disabled:opacity-50"
+                >
+                  {c.picture ? (
+                    // eslint-disable-next-line @next/next/no-img-element
+                    <img src={c.picture} alt="" className="h-7 w-7 shrink-0 rounded-full" />
+                  ) : (
+                    <span className="h-7 w-7 shrink-0 rounded-full bg-slate-200" />
+                  )}
+                  <span className="min-w-0">
+                    <span className="block truncate font-semibold text-slate-800">{c.title}</span>
+                    <span className="block truncate text-[11px] text-slate-500">{c.handle ?? c.id}</span>
+                  </span>
+                  <span className="ml-auto shrink-0 text-[11px] font-semibold text-slate-700">Follow</span>
+                </button>
+              ))}
+            </div>
+          )}
         </form>
-        {follow?.message && <p className={`text-[11px] ${follow.ok ? "text-emerald-700" : "text-red-600"}`}>{follow.message}</p>}
-        {data && !data.twitchConfigured && (
+        {follow?.message && (
+          <p className={`text-[11px] ${follow.ok ? "text-emerald-700" : follow.choices?.length ? "text-slate-600" : "text-red-600"}`}>{follow.message}</p>
+        )}
+        {data && !data.twitchConfigured && followPlatform === "twitch" && (
           <p className="text-[11px] text-slate-500">
             Twitch needs TWITCH_CLIENT_ID / TWITCH_CLIENT_SECRET (free app at dev.twitch.tv → Your Console → Register Your Application).
           </p>

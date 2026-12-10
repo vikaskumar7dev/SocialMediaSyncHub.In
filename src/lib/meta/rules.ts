@@ -9,6 +9,8 @@ export const UPLOAD_LIMITS = {
   imageMaxSide: 8000,
   imageMimes: ["image/jpeg", "image/png", "image/gif"],
   videoMimes: ["video/mp4", "video/quicktime"],
+  /** Story audio for Video Studio (stored like a video, played with <audio>/<video>). */
+  audioMimes: ["audio/mpeg", "audio/mp4", "audio/x-m4a", "audio/wav", "audio/x-wav", "audio/ogg"],
 };
 
 export const CAROUSEL_MAX = 10;
@@ -75,7 +77,25 @@ export type PostOptions = {
   ytMadeForKids?: boolean;
   ytTags?: string[];
   ytCategoryId?: string;
+  /** Facebook/Instagram: once the post or Reel is published, also share its media as a Story on the same account. */
+  autoStory?: boolean;
 };
+
+/** Platforms whose API can publish Stories. */
+export const STORY_PLATFORMS: Platform[] = ["FACEBOOK", "INSTAGRAM"];
+
+/**
+ * Why a published post can't also become a Story on this platform (null = it can). The Story uses the first
+ * attached photo or video; video Stories must be 3–60 seconds.
+ */
+export function autoStoryProblem(platform: Platform, c: Pick<ComposeInput, "media" | "postType">): string | null {
+  if (!STORY_PLATFORMS.includes(platform)) return `${platform === "YOUTUBE" ? "YouTube" : platform === "LINKEDIN" ? "LinkedIn" : "Threads"} has no Stories.`;
+  if ((c.postType ?? "FEED") === "STORY") return "It's already a Story.";
+  const m = c.media?.[0];
+  if (!m) return "A Story needs an uploaded photo or video.";
+  if (m.kind === "VIDEO" && m.duration != null && (m.duration > 60 || m.duration < 3)) return `Video Stories must be 3–60 seconds (this one is ${Math.round(m.duration)} s).`;
+  return null;
+}
 
 export const YT_CATEGORIES: [string, string][] = [
   ["22", "People & Blogs"],
@@ -152,6 +172,24 @@ export function captionFor(platform: Platform, c: ComposeInput) {
   return c.message;
 }
 
+/**
+ * The YouTube title actually sent. A Reel goes to YouTube as a Short: without a title of its own it
+ * takes the first line of the message, and "#Shorts" is added when missing (all within 100 chars).
+ */
+export function youtubeTitleFor(c: Pick<ComposeInput, "message" | "postType" | "options">) {
+  const max = PLATFORM_LIMITS.YOUTUBE.titleMax;
+  let title = (c.options?.ytTitle ?? "").trim();
+  if (c.postType !== "REEL") return title;
+  if (!title) {
+    const line = (c.message ?? "").split("\n").map((l) => l.trim()).find(Boolean) ?? "";
+    title = line.replace(/[<>]/g, "").replace(/\s+/g, " ").trim();
+  }
+  if (/(^|\s)#shorts(?!\w)/i.test(title)) return title.slice(0, max);
+  const tag = " #Shorts";
+  if (title.length + tag.length > max) title = title.slice(0, max - tag.length - 1).trimEnd() + "…";
+  return (title + tag).trim();
+}
+
 export function validateForPlatform(platform: Platform, c: ComposeInput): Issue[] {
   const skip = skipReason(platform, c);
   if (skip) return [{ level: "skip", message: skip }];
@@ -177,6 +215,10 @@ export function validateForPlatform(platform: Platform, c: ComposeInput): Issue[
     if (platform === "THREADS") warn("Threads has no Reels; the video is posted as a normal thread.");
     if (!m || m.kind !== "VIDEO") err("A Reel needs exactly one video.");
   }
+  if (o.autoStory && type !== "STORY" && STORY_PLATFORMS.includes(platform)) {
+    const p = autoStoryProblem(platform, c);
+    warn(p ? `Not shared as a Story: ${p}` : "Also shared as a Story after it's published.");
+  }
   if (type === "STORY") {
     if (!m) err("A Story needs exactly one photo or video.");
     if (platform === "FACEBOOK" && m?.kind === "VIDEO") warn("Facebook video Stories must be 3–60 seconds.");
@@ -186,8 +228,8 @@ export function validateForPlatform(platform: Platform, c: ComposeInput): Issue[
 
   if (platform === "YOUTUBE") {
     const L = PLATFORM_LIMITS.YOUTUBE;
-    const title = (o.ytTitle ?? "").trim();
-    if (!title) err("Add a YouTube title (Advanced options → YouTube).");
+    const title = youtubeTitleFor(c);
+    if (!title || /^#shorts$/i.test(title)) err(type === "REEL" ? "Write a message or add a YouTube title (Advanced options → YouTube)." : "Add a YouTube title (Advanced options → YouTube).");
     if (title.length > L.titleMax) err(`YouTube titles can be at most ${L.titleMax} characters.`);
     if (/[<>]/.test(title)) err("YouTube titles can't contain < or >.");
     const desc = [c.message, c.link].filter(Boolean).join("\n\n");

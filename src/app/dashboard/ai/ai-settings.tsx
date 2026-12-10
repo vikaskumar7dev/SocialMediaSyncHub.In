@@ -17,6 +17,7 @@ import {
   type AiTask,
   type ProviderId,
 } from "@/lib/ai-catalog";
+import { ELEVEN_VOICES } from "@/lib/video/catalog";
 
 const input =
   "block w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-[13px] text-slate-900 outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20";
@@ -323,7 +324,14 @@ function MediaModels({ p, set, keys }: { p: Prefs; set: (k: keyof Prefs, v: stri
   const imageKeys = keys.map((k) => ({ ...k, models: k.models.filter((m) => isImageModel(k.provider, m)) })).filter((k) => k.models.length);
   const voiceKeys = keys.map((k) => ({ ...k, models: k.models.filter((m) => isVoiceModel(k.provider, m)) })).filter((k) => k.models.length);
   const voiceProvider = keys.find((k) => p.voiceModel.startsWith(`key:${k.id}:`))?.provider;
-  const voices = voiceProvider === "openai" ? OPENAI_VOICES : voiceProvider === "google" ? GEMINI_VOICES : [];
+  const voices: { id: string; name: string }[] =
+    voiceProvider === "openai"
+      ? OPENAI_VOICES.map((v) => ({ id: v, name: v }))
+      : voiceProvider === "google"
+        ? GEMINI_VOICES.map((v) => ({ id: v, name: v }))
+        : voiceProvider === "elevenlabs"
+          ? ELEVEN_VOICES
+          : [];
   return (
     <div className="grid gap-3 lg:grid-cols-3">
       <div>
@@ -375,8 +383,8 @@ function MediaModels({ p, set, keys }: { p: Prefs; set: (k: keyof Prefs, v: stri
         <select name="voiceName" value={p.voiceName} onChange={(e) => set("voiceName", e.target.value)} className={input} disabled={!voices.length}>
           <option value="">{voices.length ? "Default" : "—"}</option>
           {voices.map((v) => (
-            <option key={v} value={v}>
-              {v}
+            <option key={v.id} value={v.id}>
+              {v.name}
             </option>
           ))}
         </select>

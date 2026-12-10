@@ -54,6 +54,8 @@ export async function refreshAiModels(formData: FormData): Promise<{ ok: boolean
   try {
     const models = await listProviderModels(key.provider as ProviderId, decrypt(key.keyEnc), key.baseUrl);
     await prisma.aiProviderKey.update({ where: { id: key.id }, data: { models: models as Prisma.InputJsonValue, lastError: null } });
+    // The key works again (e.g. billing was topped up): give its parked models another chance.
+    await prisma.modelHealth.updateMany({ where: { userId: user.id, ref: { startsWith: `key:${key.id}:` } }, data: { cooldownUntil: null, streak: 0 } });
     revalidatePath(PAGE);
     return { ok: true, message: `${models.length} models` };
   } catch (e) {
@@ -63,11 +65,20 @@ export async function refreshAiModels(formData: FormData): Promise<{ ok: boolean
   }
 }
 
+/** Forgets fallback history: one model (ref) or everything. */
+export async function resetModelHealth(formData: FormData) {
+  const user = await requireUser();
+  const ref = s(formData, "ref");
+  await prisma.modelHealth.deleteMany({ where: { userId: user.id, ...(ref ? { ref } : {}) } });
+  revalidatePath(PAGE);
+}
+
 export async function deleteAiKey(formData: FormData) {
   const user = await requireUser();
   const key = await prisma.aiProviderKey.findFirst({ where: { id: s(formData, "id"), userId: user.id } });
   if (!key) return;
   await prisma.aiProviderKey.delete({ where: { id: key.id } });
+  await prisma.modelHealth.deleteMany({ where: { userId: user.id, ref: { startsWith: `key:${key.id}:` } } });
   // Tasks that used this key go back to the built-in model.
   const pref = await prisma.aiPreference.findUnique({ where: { userId: user.id } });
   if (pref) {
@@ -113,7 +124,7 @@ export async function saveAiPreferences(_prev: PrefState, formData: FormData): P
       brandVoice,
       imageModel: s(formData, "imageModel") === "none" ? "none" : checkMedia(s(formData, "imageModel"), "image"),
       voiceModel: s(formData, "voiceModel") === "espeak" ? "espeak" : checkMedia(s(formData, "voiceModel"), "voice"),
-      voiceName: /^[A-Za-z]{2,20}$/.test(s(formData, "voiceName")) ? s(formData, "voiceName") : null,
+      voiceName: /^[A-Za-z0-9]{2,40}$/.test(s(formData, "voiceName")) ? s(formData, "voiceName") : null,
     };
     await prisma.aiPreference.upsert({ where: { userId: user.id }, create: { userId: user.id, ...data }, update: data });
     revalidatePath(PAGE);

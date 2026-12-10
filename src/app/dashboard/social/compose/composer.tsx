@@ -1,6 +1,6 @@
 "use client";
 
-import { useActionState, useMemo, useRef, useState } from "react";
+import { useActionState, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { createPost, type HashtagSetDTO } from "@/app/actions/social";
 import { Alert, Field, SubmitButton } from "@/components/form";
 import { AccountAvatar, PlatformIcon } from "@/components/social";
@@ -11,6 +11,7 @@ import {
   countHashtags,
   validateForPlatform,
   validateSchedule,
+  youtubeTitleFor,
   type Issue,
   type Platform,
   type PostOptions,
@@ -19,6 +20,7 @@ import {
 import { MediaPicker, type UploadedMedia } from "./media-picker";
 import { TextTools } from "./text-tools";
 import { AiAssist } from "./ai-assist";
+import { AiEnhance } from "./ai-enhance";
 import { AiTitleButton } from "./ai-title-button";
 import { CollaboratorInput, parseCollaborators } from "./collaborator-input";
 import { YouTubePostShortcut } from "./youtube-post-shortcut";
@@ -102,6 +104,18 @@ export function Composer({
   const [shareToFeed, setShareToFeed] = useState(f?.shareToFeed !== "0");
   const [thumbOffsetSec, setThumbOffsetSec] = useState(f?.thumbOffsetSec ?? "");
   const [audioName, setAudioName] = useState(f?.audioName ?? "");
+  // "Also share as a Story" is remembered on this browser, so once on it stays on for every post.
+  const savedAutoStory = useSyncExternalStore(
+    () => () => undefined,
+    () => localStorage.getItem("compose.autoStory") === "1",
+    () => false,
+  );
+  const [autoStoryChoice, setAutoStoryChoice] = useState<boolean | null>(f?.autoStory ? f.autoStory === "1" : null);
+  const autoStory = autoStoryChoice ?? savedAutoStory;
+  const setAutoStory = (v: boolean) => {
+    setAutoStoryChoice(v);
+    localStorage.setItem("compose.autoStory", v ? "1" : "0");
+  };
   // YouTube
   const [ytTitle, setYtTitle] = useState(f?.ytTitle ?? "");
   const [ytPrivacy, setYtPrivacy] = useState<"public" | "unlisted" | "private">((f?.ytPrivacy as "public" | "unlisted" | "private") ?? "public");
@@ -140,8 +154,9 @@ export function Composer({
         .map((t) => t.trim())
         .filter(Boolean),
       ytCategoryId,
+      autoStory: autoStory || undefined,
     }),
-    [altText, firstComment, collaborators, shareToFeed, thumbOffsetSec, audioName, ytTitle, ytPrivacy, ytMadeForKids, ytTags, ytCategoryId],
+    [altText, firstComment, collaborators, shareToFeed, thumbOffsetSec, audioName, ytTitle, ytPrivacy, ytMadeForKids, ytTags, ytCategoryId, autoStory],
   );
 
   // Live per-account validation using the same rules the server enforces.
@@ -192,7 +207,7 @@ export function Composer({
             {(
               [
                 ["FEED", "Post", "Text, link, photo, carousel or video"],
-                ["REEL", "Reel", "One vertical video (FB + IG)"],
+                ["REEL", "Reel", "One vertical video (FB, IG, YT Shorts)"],
                 ["STORY", "Story", "One photo/video, 24 hours"],
               ] as const
             ).map(([v, t, d]) => (
@@ -256,6 +271,19 @@ export function Composer({
             })}
           </div>
           {state?.errors?.accountIds && <p className="mt-1.5 text-xs text-red-600">{state.errors.accountIds[0]}</p>}
+          <input type="hidden" name="autoStory" value={autoStory && postType !== "STORY" ? "1" : "0"} />
+          {postType !== "STORY" && (
+            <label className="mt-2 flex items-start gap-2 text-sm text-slate-700">
+              <input type="checkbox" className="mt-0.5" checked={autoStory} onChange={(e) => setAutoStory(e.target.checked)} />
+              <span>
+                Also share as a Story{" "}
+                <span className="text-xs text-slate-500">
+                  (Facebook Pages &amp; Instagram: right after the {postType === "REEL" ? "Reel" : "post"} goes live, its photo or video is posted to Stories.
+                  YouTube, LinkedIn and Threads have no Stories; WhatsApp Status can&apos;t be posted by apps.)
+                </span>
+              </span>
+            </label>
+          )}
         </fieldset>
 
         <div className="space-y-1.5">
@@ -279,6 +307,29 @@ export function Composer({
             onPlatformText={(p, text) => {
               setOverrides((o) => ({ ...o, [p]: text }));
               setCustomize(true);
+            }}
+          />
+          <AiEnhance
+            message={message}
+            overrides={overrides}
+            customize={customize}
+            platforms={platforms}
+            accountIds={selected}
+            mediaIds={activeMedia.map((m) => m.id)}
+            postType={postType}
+            onMessage={setMessage}
+            onPlatformText={(p, text) => {
+              setOverrides((o) => ({ ...o, [p]: text }));
+              setCustomize(true);
+            }}
+            onYouTube={({ title, tags }) => {
+              if (title !== undefined) setYtTitle(title.slice(0, 100));
+              if (tags) setYtTags(tags.join(", "));
+              setShowAdvanced(true);
+            }}
+            onSchedule={(iso) => {
+              setMode("schedule");
+              setLocal(toLocalInput(new Date(iso)));
             }}
           />
           <textarea
@@ -438,7 +489,7 @@ export function Composer({
               <div className="space-y-1">
                 <div className="flex justify-between">
                   <label htmlFor="f-yt-title" className="text-sm font-medium text-slate-700">
-                    Title <span className="text-red-600">*</span>
+                    Title {postType !== "REEL" && <span className="text-red-600">*</span>}
                   </label>
                   <span className="flex items-center gap-2">
                     <AiTitleButton description={overrides.YOUTUBE || message} onTitle={setYtTitle} />
@@ -451,10 +502,13 @@ export function Composer({
                   value={ytTitle}
                   onChange={(e) => setYtTitle(e.target.value)}
                   maxLength={100}
-                  placeholder="Video title"
+                  placeholder={postType === "REEL" ? youtubeTitleFor({ message: textFor("YOUTUBE"), postType }) || "Video title" : "Video title"}
                   className="block w-full rounded-lg border border-slate-300 px-3 py-2 text-sm outline-none focus:border-indigo-500"
                 />
-                <p className="text-xs text-slate-500">The message above becomes the video description.</p>
+                <p className="text-xs text-slate-500">
+                  The message above becomes the video description.
+                  {postType === "REEL" && " A Reel is uploaded as a YouTube Short; left empty, the title comes from the message's first line with #Shorts."}
+                </p>
               </div>
               <div className="grid gap-3 sm:grid-cols-3">
                 <div className="space-y-1">

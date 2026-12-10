@@ -30,6 +30,7 @@ export type StepType =
   | "clips.create"
   | "image.generate"
   | "reel.create"
+  | "video.create"
   | "http.request"
   | "list.pick";
 
@@ -58,6 +59,11 @@ export type Step =
   | { id: string; type: "clips.create"; config: { url: string; count: number; aspect: "9:16" | "1:1" | "16:9" | "original"; maxSeconds: number } }
   | { id: string; type: "image.generate"; config: { prompt: string; aspect: "1:1" | "4:5" | "9:16" | "16:9" } }
   | { id: string; type: "reel.create"; config: { topic: string; seconds: number } }
+  | {
+      id: string;
+      type: "video.create";
+      config: { topic: string; templateId: string; themeId: string; source: "motion" | "stock" | "ai-image"; seconds: number; voice: "default" | "espeak" | "none" };
+    }
   | { id: string; type: "http.request"; config: { method: "GET" | "POST"; url: string; body?: string } }
   | { id: string; type: "list.pick"; config: { items: string; mode: "rotate" | "random" } };
 
@@ -95,6 +101,12 @@ export const STEP_TYPES: { type: StepType; label: string; description: string; o
     label: "AI: reel",
     description: "Make a finished 9:16 reel (script, images, voiceover, captions). Waits until ready.",
     outputs: ["reel.mediaId", "reel.caption", "reel.title"],
+  },
+  {
+    type: "video.create",
+    label: "AI: video (Studio)",
+    description: "Make a Video Studio video from a template and theme (motion graphics, stock or AI images, music, captions). Waits until ready.",
+    outputs: ["video.mediaId", "video.caption", "video.title"],
   },
   {
     type: "http.request",

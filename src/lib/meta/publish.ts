@@ -6,7 +6,7 @@ import { readMediaAsBlob } from "@/lib/media";
 import { graph, errorMessage, isNotFound, isPossiblyMissing, MetaApiError } from "./graph";
 import { getOwnedAccount, recordAccountError, type OwnedAccount } from "./accounts";
 import { ACTIONS, logActivity } from "./activity";
-import { captionFor, validateForPlatform, type PostOptions, type PostType } from "./rules";
+import { autoStoryProblem, captionFor, validateForPlatform, youtubeTitleFor, type PostOptions, type PostType } from "./rules";
 import { publishThread, threads } from "./threads";
 import { hasPublicBase, signedMediaUrl } from "@/lib/public-media";
 import { videoById, watchUrl, ytTopLevelComment, ytUpload } from "@/lib/google/youtube";
@@ -396,7 +396,8 @@ async function publishToYouTube(acc: OwnedAccount, c: Content): Promise<Result> 
     acc.token,
     { blob: await mediaBlob(video), mime: video.mime },
     {
-      title: (o.ytTitle ?? "").trim() || video.originalName.replace(/\.[^.]+$/, "").slice(0, 100),
+      // A Reel goes up as a Short: title from the message with #Shorts added when missing.
+      title: youtubeTitleFor(c) || video.originalName.replace(/\.[^.]+$/, "").slice(0, 100),
       description: captionFor("YOUTUBE", rulesInput(c)),
       tags: o.ytTags,
       categoryId: o.ytCategoryId,
@@ -617,6 +618,47 @@ export async function markPublished(postId: string, warning: string | null) {
     detail: `${post.postType !== "FEED" ? `[${post.postType.toLowerCase()}] ` : ""}${post.message.slice(0, 130) || `${post._count.media} media item(s)`}`,
   });
   await emitPostEvent(postId, "post.published");
+  await queueAutoStory(postId);
+}
+
+/**
+ * "Also share as a Story": after a Facebook/Instagram post or Reel is published, queue a Story with its first
+ * photo/video on the same account. It's a normal scheduled post (due now), so the scheduler publishes it within
+ * a minute, with retries, and it shows in Posts. Never breaks the original post.
+ */
+async function queueAutoStory(postId: string) {
+  try {
+    const post = await prisma.post.findUnique({
+      where: { id: postId },
+      include: { account: { select: { platform: true } }, media: { orderBy: { position: "asc" }, take: 1, include: { media: true } } },
+    });
+    if (!post || post.postType === "STORY" || !((post.options as PostOptions | null) ?? {}).autoStory) return;
+    const first = post.media[0]?.media;
+    const problem = autoStoryProblem(post.account.platform, { media: first ? [first] : [], postType: post.postType });
+    if (problem) {
+      await logActivity({ userId: post.userId, accountId: post.accountId, action: ACTIONS.POST_PUBLISH, detail: `Story not shared: ${problem}`, success: false });
+      return;
+    }
+    // Only once per post, even if this step runs again.
+    const marker = { storyOf: post.id };
+    const existing = await prisma.post.findFirst({ where: { accountId: post.accountId, batchId: post.batchId, postType: "STORY", options: { equals: marker } } });
+    if (existing) return;
+    await prisma.post.create({
+      data: {
+        userId: post.userId,
+        accountId: post.accountId,
+        batchId: post.batchId,
+        message: "",
+        postType: "STORY",
+        options: marker,
+        media: { create: [{ mediaId: first!.id, position: 0 }] },
+        status: "SCHEDULED",
+        scheduledAt: new Date(),
+      },
+    });
+  } catch (e) {
+    console.warn("[publish] auto story", errorMessage(e));
+  }
 }
 
 /** Or: mark the post failed and log why. */

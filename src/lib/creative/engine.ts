@@ -3,7 +3,7 @@ import { prisma } from "@/lib/db";
 import { createId } from "@/lib/ids";
 import { generateOnce } from "@/lib/ai";
 import { generateImage, imageAvailable, speakToSandbox, type Aspect } from "@/lib/ai-media";
-import { getSandbox } from "@/lib/media-sandbox";
+import { getSandbox, runInSandbox } from "@/lib/media-sandbox";
 import { inspectUpload, saveMediaFile, serializeMedia } from "@/lib/media";
 import { errorMessage } from "@/lib/meta/graph";
 import { UPLOAD_LIMITS, formatBytes } from "@/lib/meta/rules";
@@ -147,10 +147,7 @@ async function patch(id: string, data: { status?: string; progress?: number; mes
   await prisma.creativeJob.update({ where: { id }, data: { ...data, output: data.output as unknown as Prisma.InputJsonValue } });
 }
 async function sh(script: string, timeoutMs = 240_000) {
-  const sbx = await getSandbox();
-  await sbx.extendTimeout(15 * 60_000).catch(() => undefined);
-  const r = await sbx.runCommand({ cmd: "bash", args: ["-c", script], timeoutMs });
-  return { code: r.exitCode, out: (await r.stdout()).trim(), err: (await r.stderr()).trim() };
+  return runInSandbox(script, { timeoutMs });
 }
 
 export async function failCreative(id: string, error: string) {
@@ -171,7 +168,7 @@ export async function reelScript(id: string): Promise<boolean> {
     const answer = await generateOnce({
       userId: j.userId,
       tag: "create-reel",
-      maxOutputTokens: 2500,
+      maxOutputTokens: 4000 + sceneCount * 500, // room for thinking models
       system: "You write scripts for short vertical videos (Reels/Shorts/TikTok). Reply with JSON only (no markdown).",
       prompt: `Write a ${i.seconds}-second reel about: ${i.topic}${i.tone ? `\nTone: ${i.tone}` : ""}${i.style ? `\nVisual style: ${i.style}` : ""}
 Use exactly ${sceneCount} scenes. Scene 1 is a scroll-stopping hook (max 10 words). Each narration is 1-2 short spoken sentences (about ${Math.round((i.seconds / sceneCount) * 2.3)} words). The last scene is a call to action. Never invent prices, dates or facts that aren't given.

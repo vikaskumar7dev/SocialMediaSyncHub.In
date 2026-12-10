@@ -38,6 +38,7 @@ const subscribe = (cb: () => void) => {
 // Header title for the current page.
 const TITLES: [string, string][] = [
   ["/dashboard/create", "Create with AI"],
+  ["/dashboard/video", "Video Studio"],
   ["/dashboard/clips", "Clips"],
   ["/dashboard/ai", "AI models & keys"],
   ["/dashboard/automations/runs", "Run history"],

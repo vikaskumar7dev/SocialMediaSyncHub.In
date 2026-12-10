@@ -150,6 +150,7 @@ const ComposeSchema = z
     shareToFeed: z.boolean(),
     thumbOffsetSec: z.number().min(0).max(3600).optional(),
     audioName: z.string().max(100, "Audio name is too long"),
+    autoStory: z.boolean(),
   })
   .superRefine((d, ctx) => {
     const anyText = d.message.trim() || Object.values(d.overrides).some((t) => t.trim());
@@ -200,6 +201,7 @@ export async function createPost(_: FormState, formData: FormData): Promise<Form
     shareToFeed: s(formData, "shareToFeed") !== "0",
     thumbOffsetSec: s(formData, "thumbOffsetSec") ? Number(s(formData, "thumbOffsetSec")) : undefined,
     audioName: s(formData, "audioName"),
+    autoStory: s(formData, "autoStory") === "1",
   };
   // Echo everything back so the form keeps its values after a validation error.
   const fields: Record<string, string> = {
@@ -227,6 +229,7 @@ export async function createPost(_: FormState, formData: FormData): Promise<Form
     shareToFeed: raw.shareToFeed ? "1" : "0",
     thumbOffsetSec: s(formData, "thumbOffsetSec"),
     audioName: raw.audioName,
+    autoStory: raw.autoStory ? "1" : "0",
   };
   const parsed = ComposeSchema.safeParse(raw);
   if (!parsed.success) return { errors: parsed.error.flatten().fieldErrors, fields };
@@ -259,6 +262,7 @@ export async function createPost(_: FormState, formData: FormData): Promise<Form
     shareToFeed: d.postType === "REEL" || media[0]?.kind === "VIDEO" ? d.shareToFeed : undefined,
     thumbOffsetMs: d.thumbOffsetSec !== undefined ? Math.round(d.thumbOffsetSec * 1000) : undefined,
     audioName: d.audioName || undefined,
+    autoStory: d.autoStory && d.postType !== "STORY" && accounts.some((a) => a.platform === "FACEBOOK" || a.platform === "INSTAGRAM") ? true : undefined,
     ...(accounts.some((a) => a.platform === "YOUTUBE")
       ? {
           ytTitle: d.ytTitle.trim(),

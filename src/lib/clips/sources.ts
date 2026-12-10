@@ -285,26 +285,72 @@ async function twitchSources(login: string, name: string): Promise<SourceItem[]>
 
 // ─── Public YouTube channels (by @handle) ────────────────────────────────
 
-/** A token from any of the user's connected YouTube channels (public reads work with it). */
+/**
+ * Something that can read public YouTube data: a fresh login from any of the user's connected YouTube channels
+ * (one whose refresh still works), else the server's YOUTUBE_API_KEY (as "key:…"), else null.
+ */
 export async function anyGoogleToken(userId: string) {
-  const acc = await prisma.socialAccount.findFirst({ where: { userId, platform: "YOUTUBE", status: "ACTIVE" } });
-  return acc ? ((await getOwnedAccount(userId, acc.id))?.token ?? null) : null;
+  const accs = await prisma.socialAccount.findMany({ where: { userId, platform: "YOUTUBE", status: "ACTIVE" }, select: { id: true } });
+  for (const a of accs) {
+    try {
+      const acc = await getOwnedAccount(userId, a.id);
+      // getOwnedAccount flags a login Google won't refresh any more; skip it and try the next channel.
+      const now = await prisma.socialAccount.findUnique({ where: { id: a.id }, select: { status: true } });
+      if (acc && now?.status === "ACTIVE") return acc.token;
+    } catch {
+      // try the next channel
+    }
+  }
+  const key = process.env.YOUTUBE_API_KEY?.trim();
+  return key ? `key:${key}` : null;
 }
 
-export async function youtubeChannelByHandle(token: string, input: string) {
+export type YtChannelHit = { id: string; title: string; handle: string | null; picture: string | null; exact: boolean };
+type YtChannel = { id: string; snippet: { title: string; customUrl?: string; thumbnails?: { default?: { url: string } } } };
+const hit = (c: YtChannel, exact: boolean): YtChannelHit => ({
+  id: c.id,
+  title: c.snippet.title,
+  handle: c.snippet.customUrl ?? null,
+  picture: c.snippet.thumbnails?.default?.url ?? null,
+  exact,
+});
+
+/**
+ * Finds YouTube channels from a channel URL, ID, @handle or a plain name. An ID, /user/ URL or @handle that exists
+ * gives one exact match; anything else also searches YouTube by name (up to 6 channels, best first) to pick from.
+ */
+export async function findYoutubeChannels(token: string, input: string): Promise<YtChannelHit[]> {
   const v = input.trim();
+  const byId = async (ids: string) => (await yt.get<{ items?: YtChannel[] }>("channels", token, { part: "snippet", id: ids })).items ?? [];
   const id = v.match(/(UC[\w-]{22})/)?.[1];
-  const handle = v.match(/@([\w.-]{3,100})/)?.[1] ?? (id ? null : v.replace(/^https?:\/\/(www\.)?youtube\.com\//, "").replace(/^@/, ""));
-  const r = await yt.get<{ items?: { id: string; snippet: { title: string; customUrl?: string; thumbnails?: { default?: { url: string } } } }[] }>(
-    "channels",
-    token,
-    {
-      part: "snippet",
-      ...(id ? { id } : { forHandle: `@${handle}` }),
-    },
-  );
-  return r.items?.[0] ?? null;
+  if (id) return (await byId(id)).map((c) => hit(c, true));
+  const user = v.match(/youtube\.com\/user\/([\w.-]+)/i)?.[1];
+  if (user) {
+    const r = await yt.get<{ items?: YtChannel[] }>("channels", token, { part: "snippet", forUsername: user });
+    if (r.items?.length) return r.items.map((c) => hit(c, true));
+  }
+  const explicit = v.match(/@([\w.-]{3,100})/)?.[1];
+  const bare = v.replace(/^https?:\/\/(www\.|m\.)?youtube\.com\/(c\/)?/i, "").split(/[/?#]/)[0];
+  const handle = explicit ?? bare.replace(/\s+/g, "");
+  const exact = /^[\w.-]{3,100}$/.test(handle)
+    ? ((await yt.get<{ items?: YtChannel[] }>("channels", token, { part: "snippet", forHandle: `@${handle}` })).items ?? [])
+    : [];
+  if (explicit && exact.length) return exact.map((c) => hit(c, true));
+  // A plain name (or a handle that doesn't exist): search channels by name.
+  const q = bare.replace(/^@/, "").replace(/[-_]+/g, " ").trim().slice(0, 100);
+  if (!q) return exact.map((c) => hit(c, true));
+  const found = await yt.getCached<{ items?: { id: { channelId: string } }[] }>("search", token, { part: "snippet", type: "channel", q, maxResults: 6 });
+  const ids = (found.items ?? []).map((i) => i.id.channelId).filter((x) => x && !exact.some((c) => c.id === x));
+  const more = ids.length ? await byId(ids.join(",")) : [];
+  more.sort((a, b) => ids.indexOf(a.id) - ids.indexOf(b.id));
+  return [...exact.map((c) => hit(c, true)), ...more.map((c) => hit(c, false))];
 }
+
+/** Turns Google's "invalid credentials" errors into a clear reconnect message. */
+export const youtubeAuthHint = (name: string, e: unknown) =>
+  /invalid authentication credentials|expired or revoked|invalid_grant|reconnect youtube/i.test(errorMessage(e))
+    ? `${name}: the YouTube login expired or was revoked. Reconnect YouTube on the Connections page.`
+    : `${name}: ${errorMessage(e)}`;
 
 // ─── All sources ─────────────────────────────────────────────────────────
 
@@ -322,7 +368,7 @@ export async function listSources(userId: string): Promise<SourcesResult> {
       if (a.platform === "INSTAGRAM") return await instagramSources(acc);
       return await youtubeChannelVideos(acc.externalId, acc.name, acc.token, true);
     } catch (e) {
-      errors.push(`${a.name}: ${errorMessage(e)}`);
+      errors.push(a.platform === "YOUTUBE" ? youtubeAuthHint(a.name, e) : `${a.name}: ${errorMessage(e)}`);
       return [];
     }
   });
@@ -332,15 +378,18 @@ export async function listSources(userId: string): Promise<SourcesResult> {
         try {
           if (c.platform === "twitch") return await twitchSources(c.externalId, c.name);
           if (c.platform === "youtube" && googleToken) return await youtubeChannelVideos(c.externalId, c.name, googleToken, false);
-          if (c.platform === "youtube") errors.push(`${c.name}: connect a YouTube channel to browse other YouTube channels.`);
+          if (c.platform === "youtube") errors.push(`${c.name}: reconnect YouTube on the Connections page (or set YOUTUBE_API_KEY) to browse other YouTube channels.`);
           return [];
         } catch (e) {
-          errors.push(`${c.name}: ${errorMessage(e)}`);
+          errors.push(c.platform === "youtube" ? youtubeAuthHint(c.name, e) : `${c.name}: ${errorMessage(e)}`);
           return [];
         }
       })(),
     );
   }
   const items = (await Promise.all(jobs)).flat();
-  return { items, errors, twitchConfigured: twitchConfigured(), hasGoogle: !!googleToken };
+  for (const a of await prisma.socialAccount.findMany({ where: { userId, platform: "YOUTUBE", status: "EXPIRED" }, select: { name: true } })) {
+    errors.push(`${a.name}: the YouTube login expired or was revoked. Reconnect YouTube on the Connections page.`);
+  }
+  return { items, errors: [...new Set(errors)], twitchConfigured: twitchConfigured(), hasGoogle: !!googleToken };
 }

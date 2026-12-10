@@ -6,6 +6,11 @@ const nextConfig: NextConfig = {
   output: "standalone",
   cacheComponents: true,
   partialPrefetching: true,
+  experimental: {
+    // Uploads pass through src/proxy.ts, which only buffers 10 MB of a request body by default.
+    // Without blob storage (local dev) videos and story audio go up as one request, up to 200 MB.
+    proxyClientMaxBodySize: "210mb",
+  },
   turbopack: {
     rules: {
       "*.css": {

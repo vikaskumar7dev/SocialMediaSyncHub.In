@@ -42,7 +42,7 @@ export async function getSandbox() {
         args: [
           "-c",
           // ffmpeg (video), yt-dlp (downloads from video sites), espeak-ng (free fallback voice): all from Ubuntu's official repository.
-          "(command -v ffmpeg && command -v yt-dlp && command -v espeak-ng) >/dev/null || (DEBIAN_FRONTEND=noninteractive apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq ffmpeg yt-dlp espeak-ng >/dev/null); mkdir -p /data/jobs /data/cache && chmod 1777 /data/jobs /data/cache && find /data/cache -type f -mmin +1440 -delete; command -v ffmpeg",
+          "(command -v ffmpeg && command -v yt-dlp && command -v espeak-ng) >/dev/null || (DEBIAN_FRONTEND=noninteractive apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq ffmpeg yt-dlp espeak-ng >/dev/null); (command -v sox && fc-list | grep -qi montserrat) >/dev/null || (DEBIAN_FRONTEND=noninteractive apt-get install -y -qq sox fonts-roboto fonts-open-sans fonts-lato fonts-montserrat fonts-noto-core fonts-noto-color-emoji >/dev/null 2>&1; DEBIAN_FRONTEND=noninteractive apt-get install -y -qq fonts-bebas-neue >/dev/null 2>&1; fc-cache -f >/dev/null 2>&1; true); mkdir -p /data/jobs /data/cache && chmod 1777 /data/jobs /data/cache && find /data/cache -type f -mmin +1440 -delete; command -v ffmpeg",
         ],
         sudo: true,
       });
@@ -60,6 +60,36 @@ export async function getSandbox() {
     ready.catch(() => (ready = null));
   }
   return ready;
+}
+
+/** True for connection drops (undici "fetch failed", resets, DNS hiccups), not for errors the sandbox reported. */
+export function isNetworkError(e: unknown) {
+  const err = e as { message?: string; cause?: { code?: string; message?: string } } | null;
+  const text = `${err?.message ?? ""} ${err?.cause?.code ?? ""} ${err?.cause?.message ?? ""}`;
+  return /fetch failed|ECONNRESET|ECONNREFUSED|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|socket hang up|UND_ERR|other side closed|network/i.test(text);
+}
+
+/**
+ * Runs a bash script in the media sandbox. On a network drop it reconnects and tries again (twice), so a brief
+ * blip between this server and Vercel doesn't fail a whole video job.
+ */
+export async function runInSandbox(
+  script: string,
+  opts: { timeoutMs?: number; sudo?: boolean; env?: Record<string, string> } = {},
+): Promise<{ code: number; out: string; err: string }> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      const sbx = await getSandbox();
+      await sbx.extendTimeout(15 * 60_000).catch(() => undefined);
+      const r = await sbx.runCommand({ cmd: "bash", args: ["-c", script], sudo: opts.sudo, env: opts.env, timeoutMs: opts.timeoutMs ?? 4 * 60_000 });
+      return { code: r.exitCode ?? 1, out: (await r.stdout()).trim(), err: (await r.stderr()).trim() };
+    } catch (e) {
+      if (!isNetworkError(e)) throw e;
+      if (attempt >= 3) throw new Error("Couldn't reach the media sandbox (Vercel) because of a network error. Please try again in a minute.");
+      ready = null; // reconnect on the next try
+      await new Promise((r) => setTimeout(r, 1500 * attempt));
+    }
+  }
 }
 
 /** Center crop to an aspect ratio, then make dimensions even (needed by H.264). */

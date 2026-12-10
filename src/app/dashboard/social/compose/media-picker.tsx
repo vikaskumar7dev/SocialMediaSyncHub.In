@@ -13,6 +13,12 @@ const MIME_TO_EXT: Record<string, string> = {
   "image/gif": "gif",
   "video/mp4": "mp4",
   "video/quicktime": "mov",
+  "audio/mpeg": "mp3",
+  "audio/mp4": "m4a",
+  "audio/x-m4a": "m4a",
+  "audio/wav": "wav",
+  "audio/x-wav": "wav",
+  "audio/ogg": "ogg",
 };
 import { CAROUSEL_MAX, UPLOAD_LIMITS, formatBytes } from "@/lib/meta/rules";
 import { OptimizeMenu } from "./optimize-menu";
@@ -45,12 +51,12 @@ function probe(file: File): Promise<{ width?: number; height?: number; duration?
       img.onerror = () => done({});
       img.src = url;
     } else {
-      const v = document.createElement("video");
+      const v = document.createElement(file.type.startsWith("audio/") ? "audio" : "video");
       v.preload = "metadata";
       v.onloadedmetadata = () =>
         done({
-          width: v.videoWidth,
-          height: v.videoHeight,
+          width: v instanceof HTMLVideoElement ? v.videoWidth : undefined,
+          height: v instanceof HTMLVideoElement ? v.videoHeight : undefined,
           duration: v.duration,
         });
       v.onerror = () => done({});
@@ -145,6 +151,16 @@ async function uploadOne(file: File, meta: ProbeMeta | undefined, onProgress: (p
     }
   }
   return uploadViaServer(file, onProgress, register);
+}
+
+/** Uploads one audio file (story narration) with the same direct-to-storage path as large videos. */
+export async function uploadAudioFile(file: File, onProgress: (pct: number) => void): Promise<UploadedMedia> {
+  const type = file.type || (/\.mp3$/i.test(file.name) ? "audio/mpeg" : /\.m4a$/i.test(file.name) ? "audio/mp4" : /\.wav$/i.test(file.name) ? "audio/wav" : "");
+  if (!UPLOAD_LIMITS.audioMimes.includes(type)) throw new Error(`${file.name}: use an MP3, M4A, WAV or OGG audio file.`);
+  if (file.size > UPLOAD_LIMITS.videoMaxBytes) throw new Error(`${file.name} is ${formatBytes(file.size)}; audio can be at most ${formatBytes(UPLOAD_LIMITS.videoMaxBytes)}.`);
+  const typed = file.type ? file : new File([file], file.name, { type });
+  const meta = await probe(typed);
+  return uploadOne(typed, meta, onProgress, () => undefined);
 }
 
 export function MediaPicker({

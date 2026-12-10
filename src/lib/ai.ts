@@ -1,7 +1,8 @@
 import "server-only";
 import { NextResponse } from "next/server";
 import { generateText, streamText } from "ai";
-import { resolveModel, withBrandVoice, type ResolvedModel } from "./ai-models";
+import { resolveModel, textCandidates, withBrandVoice, type ResolvedModel } from "./ai-models";
+import { withFallback } from "./model-health";
 import type { AiTask as ModelTask } from "./ai-catalog";
 
 /**
@@ -234,18 +235,41 @@ function modelCallOptions(m: ResolvedModel, tag: string) {
 }
 
 /** One-shot (non-streaming) generation for background jobs such as automations and clip finding. */
-export async function generateOnce(opts: { system: string; prompt: string; userId: string; tag: string; maxOutputTokens?: number; task?: ModelTask }) {
-  const m = await resolveModel(opts.userId, opts.task ?? "writing");
-  if (m.builtin && !aiConfigured()) throw new Error("AI isn't set up (AI_GATEWAY_API_KEY is missing). Connect your own AI key under AI → Models & keys.");
-  const r = await generateText({
-    ...modelCallOptions(m, opts.tag),
-    system: withBrandVoice(opts.system, m.brandVoice),
-    prompt: opts.prompt,
-    maxOutputTokens: m.builtin ? (opts.maxOutputTokens ?? 900) : Math.max(opts.maxOutputTokens ?? 900, 4000),
-  }).catch((e) => {
-    throw new Error(`${gatewayMessage(e)} (model: ${m.label})`);
-  });
-  const text = r.text.trim().replace(/^["“]([sS]*)["”]$/, "$1");
-  if (!text) throw new Error(`The AI returned an empty answer (model: ${m.label}).`);
-  return text;
+export async function generateOnce(opts: {
+  system: string;
+  prompt: string;
+  userId: string;
+  tag: string;
+  maxOutputTokens?: number;
+  task?: ModelTask;
+  /** A specific model ("builtin", "gateway:<m>", "key:<keyId>:<m>") instead of the task's default. */
+  modelRef?: string;
+  /** Try other text models (all connected keys, then the built-in one) when this one fails. Default on. */
+  fallback?: boolean;
+}) {
+  const task = opts.task ?? "writing";
+  const once = async (ref: string | undefined) => {
+    const m = await resolveModel(opts.userId, task, ref);
+    if (m.builtin && !aiConfigured()) throw new Error("AI isn't set up (AI_GATEWAY_API_KEY is missing). Connect your own AI key under AI → Models & keys.");
+    const r = await generateText({
+      ...modelCallOptions(m, opts.tag),
+      system: withBrandVoice(opts.system, m.brandVoice),
+      prompt: opts.prompt,
+      maxOutputTokens: m.builtin ? (opts.maxOutputTokens ?? 900) : Math.max(opts.maxOutputTokens ?? 900, 4000),
+      maxRetries: 1,
+    }).catch((e) => {
+      throw new Error(`${gatewayMessage(e)} (model: ${m.label})`);
+    });
+    const text = r.text.trim().replace(/^["“]([sS]*)["”]$/, "$1");
+    if (!text) throw new Error(`The AI returned an empty answer (model: ${m.label}).`);
+    return text;
+  };
+  if (opts.fallback === false) return once(opts.modelRef || undefined);
+  const { pinned, candidates } = await textCandidates(opts.userId, task, opts.modelRef || undefined);
+  try {
+    const { value } = await withFallback(opts.userId, "text", candidates, (c) => once(c.ref), { pinned, max: 6 });
+    return value;
+  } catch (e) {
+    throw new Error(`No text model answered. ${e instanceof Error ? e.message : String(e)}`);
+  }
 }

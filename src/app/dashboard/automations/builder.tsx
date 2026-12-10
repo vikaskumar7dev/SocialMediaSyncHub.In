@@ -4,6 +4,7 @@ import { useMemo, useRef, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { saveAutomation } from "@/app/actions/automation";
+import { TEMPLATES as VIDEO_TEMPLATES, THEMES as VIDEO_THEMES } from "@/lib/video/catalog";
 import { PlatformIcon } from "@/components/social";
 import {
   BASE_VARS,
@@ -61,6 +62,8 @@ function defaultConfig(type: StepType): Step["config"] {
       return { prompt: "", aspect: "4:5" };
     case "reel.create":
       return { topic: "", seconds: 30 };
+    case "video.create":
+      return { topic: "", templateId: "viral-reel", themeId: "bold-creator", source: "motion", seconds: 30, voice: "default" };
     case "http.request":
       return { method: "GET", url: "", body: "" };
     case "list.pick":
@@ -503,6 +506,66 @@ export function AutomationBuilder({
                     </div>
                     <p className="text-[11px] text-slate-500 sm:col-span-2">
                       Uses your image and voice models from AI → Models &amp; keys. Takes a few minutes; the automation waits.
+                    </p>
+                  </div>
+                )}
+
+                {step.type === "video.create" && (
+                  <div className="grid gap-2 sm:grid-cols-4">
+                    <div className="sm:col-span-4">
+                      <span className={label}>What&apos;s the video about?</span>
+                      {textField(i, "topic", step.config.topic, { rows: 2, placeholder: "Top 5 tips about {{pick.item}}" })}
+                    </div>
+                    <div>
+                      <span className={label}>Template</span>
+                      <select value={step.config.templateId} onChange={(e) => setStep(i, { templateId: e.target.value })} className={input}>
+                        {VIDEO_TEMPLATES.map((t) => (
+                          <option key={t.id} value={t.id}>
+                            {t.emoji} {t.name}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <span className={label}>Theme</span>
+                      <select value={step.config.themeId} onChange={(e) => setStep(i, { themeId: e.target.value })} className={input}>
+                        {VIDEO_THEMES.map((t) => (
+                          <option key={t.id} value={t.id}>
+                            {t.name}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <span className={label}>Visuals</span>
+                      <select value={step.config.source} onChange={(e) => setStep(i, { source: e.target.value as "motion" })} className={input}>
+                        <option value="motion">Motion graphics (free)</option>
+                        <option value="stock">Stock footage (Pexels/Pixabay)</option>
+                        <option value="ai-image">AI images</option>
+                      </select>
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      <div>
+                        <span className={label}>Length</span>
+                        <select value={step.config.seconds} onChange={(e) => setStep(i, { seconds: +e.target.value })} className={input}>
+                          {[15, 30, 45, 60, 90].map((n) => (
+                            <option key={n} value={n}>
+                              {n}s
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <div>
+                        <span className={label}>Voice</span>
+                        <select value={step.config.voice} onChange={(e) => setStep(i, { voice: e.target.value as "default" })} className={input}>
+                          <option value="default">My voice</option>
+                          <option value="espeak">Free</option>
+                          <option value="none">None</option>
+                        </select>
+                      </div>
+                    </div>
+                    <p className="text-[11px] text-slate-500 sm:col-span-4">
+                      Uses Video Studio. Your own templates and themes from the Studio work too (pick them there and save as a template). Takes a few minutes; the automation waits.
                     </p>
                   </div>
                 )}

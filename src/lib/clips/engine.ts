@@ -4,8 +4,10 @@ import { decrypt } from "@/lib/crypto";
 import { apiFetch } from "@/lib/http";
 import { createId } from "@/lib/ids";
 import { generateOnce } from "@/lib/ai";
-import { getSandbox } from "@/lib/media-sandbox";
+import { getSandbox, runInSandbox } from "@/lib/media-sandbox";
 import { getYoutubeCookies, markYoutubeCookies } from "./cookies";
+import { downloadLocally, localYtdlp } from "./local-download";
+import { OUT_SIZE, clipAss, decideLayout, edgeSampleCmd, pictureFilter } from "./layout";
 import { inspectUpload, readMediaAsBlob, saveMediaFile } from "@/lib/media";
 import { errorMessage } from "@/lib/meta/graph";
 import { UPLOAD_LIMITS, formatBytes } from "@/lib/meta/rules";
@@ -30,10 +32,7 @@ async function update(jobId: string, data: { status?: ClipStatus; progress?: num
 
 /** Runs a shell script in the media sandbox. `env` passes secrets (e.g. the proxy) without putting them in the command text. */
 async function sh(script: string, opts: { timeoutMs?: number; sudo?: boolean; env?: Record<string, string> } = {}) {
-  const sbx = await getSandbox();
-  await sbx.extendTimeout(15 * 60_000).catch(() => undefined);
-  const r = await sbx.runCommand({ cmd: "bash", args: ["-c", script], sudo: opts.sudo, env: opts.env, timeoutMs: opts.timeoutMs ?? 4 * 60_000 });
-  return { code: r.exitCode, out: (await r.stdout()).trim(), err: (await r.stderr()).trim() };
+  return runInSandbox(script, opts);
 }
 
 const q = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
@@ -94,7 +93,7 @@ export function proxyFor(url: string): string | null {
 export const youtubeProxyConfigured = () => !!proxyFor("https://www.youtube.com/");
 
 /** yt-dlp's error, translated into something a person can act on. */
-function ytdlpProblem(err: string, usedProxy = false, usedCookies = false) {
+function ytdlpProblem(err: string, usedProxy = false, usedCookies = false, youtube = false) {
   const e = err.toLowerCase();
   if (usedProxy && (e.includes("unable to connect to proxy") || e.includes("proxyerror") || e.includes("407") || e.includes("proxy authentication"))) {
     return "Couldn't connect through the download proxy (YTDLP_PROXY). Check its address, username, password and balance.";
@@ -118,6 +117,11 @@ function ytdlpProblem(err: string, usedProxy = false, usedCookies = false) {
   }
   if (e.includes("unsupported url")) return "That page has no video we can read. Use the video's own page, a direct file link, or upload the file.";
   if (e.includes("larger than max-filesize") || e.includes("file is larger")) return "The video is larger than 500 MB.";
+  if (e.includes("http error 403") && youtube) {
+    return usedCookies
+      ? "YouTube refused the video stream (403) even with your cookies. The server's yt-dlp may be out of date (set YTDLP_UPDATE=pip), or YouTube is blocking this server. Try again later, or upload the file."
+      : "YouTube refused the video stream (403). YouTube blocks most downloads from cloud servers: add your YouTube cookies on the Clips page, keep yt-dlp current (YTDLP_UPDATE=pip), or upload the file.";
+  }
   if (e.includes("http error 403"))
     return "The site refused the download (403). The link may need a login, may have expired, or the site blocks automated downloads. Upload the file instead.";
   if (e.includes("http error 404")) return "The video wasn't found (404). Check the link.";
@@ -170,10 +174,28 @@ async function downloadFromUrl(jobId: string, userId: string, dir: string, rawUr
   const ytdlp = `${pre}${YTDLP}${proxy ? ' --proxy "$YTP"' : ""}${cookies ? ' --cookies "$CK"' : ""}`;
   const how = [cookies && "signed in", proxy && "through the proxy"].filter(Boolean).join(", ");
   const fail = (err: string) => {
-    const msg = ytdlpProblem(err, !!proxy, !!cookies);
+    const msg = ytdlpProblem(err, !!proxy, !!cookies, isYouTube(rawUrl));
     if (cookies) void markYoutubeCookies(userId, /cookies/i.test(msg) ? msg : null).catch(() => undefined);
     return new Error(msg);
   };
+
+  // 2a. Self-hosted / dev: download on this computer (a home connection YouTube accepts), then copy into the sandbox.
+  if (await localYtdlp()) {
+    await update(jobId, { message: `Reading the video page on this computer${cookies ? " (signed in)" : ""}…` });
+    const local = await downloadLocally(rawUrl, { cookies, maxMinutes: MAX_SOURCE_MINUTES, onStage: (m) => update(jobId, { message: m }) });
+    if (local.ok) {
+      await update(jobId, { message: "Sending the video to the editor…" });
+      const sbx = await getSandbox();
+      await sbx.writeFiles([{ path: `${dir}/source.video`, content: local.file }]);
+      if (!(await hasVideoStream(dir))) throw new Error("The downloaded file has no video stream.");
+      if (cookies) await markYoutubeCookies(userId, null).catch(() => undefined);
+      return local.title;
+    }
+    if (/longer than/i.test(local.err)) throw new Error(local.err);
+    // Live streams are recorded by the sandbox below; other failures fall back to the sandbox download too,
+    // except YouTube, where the local error is the more useful one.
+    if (!local.live && isYouTube(rawUrl)) throw fail(local.err);
+  }
   await update(jobId, { message: `Reading the video page${how ? ` (${how})` : ""}…` });
   const info = await sh(`cd ${q(dir)} && rm -f source.* && ${ytdlp} --no-playlist --no-warnings --js-runtimes node -J ${q(rawUrl)}`, { timeoutMs: 120_000, env });
   if (info.code !== 0) {
@@ -258,7 +280,7 @@ export async function prepareSource(jobId: string): Promise<boolean> {
 
 // ─── 2. Transcribe ───────────────────────────────────────────────────────
 
-async function transcriber(userId: string) {
+export async function transcriber(userId: string) {
   const keys = await prisma.aiProviderKey.findMany({ where: { userId, provider: { in: ["groq", "openai"] } }, orderBy: { createdAt: "asc" } });
   const key = keys.find((k) => k.provider === "groq") ?? keys.find((k) => k.provider === "openai");
   if (!key) return null;
@@ -308,18 +330,31 @@ export async function transcribe(jobId: string): Promise<boolean> {
       if (!audio) throw new Error("Audio chunk missing.");
       let lastErr = "";
       let ok = false;
-      for (const model of t.models) {
+      // Whisper often writes Hindi speech in Urdu (Arabic) script when no language is given. If that happens,
+      // this chunk is transcribed again with a language hint: Hindi (Devanagari) when most words were in that script,
+      // English when it was mostly English with a few Hindi words.
+      let language: string | undefined;
+      for (let attempt = 0; attempt < 2 && !ok; attempt++) for (const model of t.models) {
         const form = new FormData();
         form.set("file", new Blob([new Uint8Array(audio)], { type: "audio/mpeg" }), chunks[i]);
         form.set("model", model);
         form.set("response_format", "verbose_json");
         form.append("timestamp_granularities[]", "segment");
+        if (language) form.set("language", language);
         const res = await apiFetch("Transcription", t.url, { method: "POST", headers: { Authorization: `Bearer ${t.apiKey}` }, body: form }, "upload");
         const body = (await res.json().catch(() => ({}))) as {
           segments?: { start: number; end: number; text: string; no_speech_prob?: number; avg_logprob?: number }[];
           error?: { message?: string };
         };
         if (res.ok) {
+          if (!language && attempt === 0) {
+            const words = (body.segments ?? []).flatMap((x) => x.text.split(/s+/)).filter(Boolean);
+            const arabic = words.filter((w) => /[؀-ۿ]/.test(w)).length;
+            if (arabic >= 2 && arabic / Math.max(1, words.length) > 0.02) {
+              language = arabic / words.length > 0.35 ? "hi" : "en";
+              break; // retry this chunk with the hint
+            }
+          }
           for (const s of body.segments ?? []) {
             const text = s.text.trim();
             if (!text || isHallucination(s, text)) continue;
@@ -382,6 +417,8 @@ function normalize(clips: Partial<Clip>[], o: ClipOptions, duration: number, seg
       end: Math.round(end * 10) / 10,
       title: String(c.title ?? "").slice(0, 120) || `Clip ${out.length + 1}`,
       hook: String(c.hook ?? "").slice(0, 300),
+      headline: String(c.headline ?? "").slice(0, 80) || undefined,
+      ending: String(c.ending ?? "").slice(0, 90) || undefined,
       reason: String(c.reason ?? "").slice(0, 300),
       score: Math.max(1, Math.min(100, Math.round(Number(c.score) || 50))),
     });
@@ -432,19 +469,30 @@ export async function analyze(jobId: string): Promise<boolean> {
     let picked: Partial<Clip>[] = [];
     if (segs.length) {
       // Compact transcript: one line per sentence with its start time, capped for the model's context.
+      // The speaker's language decides the on-screen text: mostly-Hindi speech gets Hinglish in Devanagari.
+      const allText = segs.map((s) => s.text).join(" ");
+      const deva = (allText.match(/[ऀ-ॿ]+/g) ?? []).length;
+      const latin = (allText.match(/[A-Za-z]+/g) ?? []).length;
+      const langHint =
+        deva > latin * 0.4
+          ? 'in Hinglish like the speaker: Hindi words in Devanagari script, English tech words in English (e.g. "AI agent की ये power कोई नहीं बताता")'
+          : "in the speaker's language";
       let lines = segs.map((s) => `[${s.start.toFixed(1)}-${s.end.toFixed(1)}] ${s.text}`).join("\n");
       if (lines.length > 60_000) lines = lines.slice(0, 60_000) + "\n[…transcript truncated…]";
       const answer = await generateOnce({
         task: "clips",
         tag: "clips",
         userId: job.userId,
-        maxOutputTokens: 2500,
+        maxOutputTokens: 3500,
         system:
           "You are a short-form video editor. You pick the most engaging, self-contained moments from a transcript for Reels/Shorts/TikTok. Reply with JSON only, no markdown, no commentary.",
         prompt: `Video length: ${duration.toFixed(0)} seconds. Pick the ${o.count} best clips, each ${o.minSeconds}-${o.maxSeconds} seconds long, not overlapping.
 A good clip: starts with a strong hook in the first 3 seconds, makes sense on its own (no missing context), ends on a complete thought, and is emotional, funny, surprising, useful or quotable.${o.focus ? `\nThe creator wants: ${o.focus.slice(0, 300)}` : ""}
 Use the timestamps in seconds from the transcript; start and end on sentence boundaries.
-Return exactly: {"clips":[{"start":12.3,"end":48.0,"title":"short catchy title (max 8 words)","hook":"one-line caption to post with it","reason":"why it works","score":87}]} with score 1-100 (virality), best first.
+For each clip also write on-screen text ${langHint} (no emoji):
+- "headline": a scroll-stopping hook shown for the first seconds, max 7 words: a bold claim, number or question about the clip.
+- "ending": a cliffhanger for the last seconds that makes viewers want the next part or follow (tease what comes next), max 8 words.
+Return exactly: {"clips":[{"start":12.3,"end":48.0,"title":"short catchy title (max 8 words)","headline":"…","ending":"…","hook":"one-line caption to post with it","reason":"why it works","score":87}]} with score 1-100 (virality), best first.
 
 Transcript (seconds):
 ${lines}`,
@@ -475,38 +523,6 @@ ${lines}`,
 
 // ─── 4. Cut ──────────────────────────────────────────────────────────────
 
-const srtTime = (s: number) => {
-  const ms = Math.max(0, Math.round(s * 1000));
-  const h = Math.floor(ms / 3_600_000);
-  const m = Math.floor((ms % 3_600_000) / 60_000);
-  const sec = Math.floor((ms % 60_000) / 1000);
-  return `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}:${String(sec).padStart(2, "0")},${String(ms % 1000).padStart(3, "0")}`;
-};
-
-/** Captions for a clip: transcript sentences, re-timed and split into short 2-line chunks. */
-function clipSrt(segs: ClipSegment[], start: number, end: number) {
-  const cues: string[] = [];
-  for (const s of segs) {
-    if (s.end <= start || s.start >= end) continue;
-    const words = s.text.split(/\s+/).filter(Boolean);
-    const groups: string[][] = [];
-    for (let i = 0; i < words.length; i += 6) groups.push(words.slice(i, i + 6));
-    const a = Math.max(s.start, start);
-    const b = Math.min(s.end, end);
-    const step = (b - a) / Math.max(1, groups.length);
-    groups.forEach((g, i) => cues.push(`${cues.length + 1}\n${srtTime(a - start + i * step)} --> ${srtTime(a - start + (i + 1) * step)}\n${g.join(" ")}\n`));
-  }
-  return cues.join("\n");
-}
-
-const ASPECT_FILTER: Record<string, string> = {
-  // setsar=1 keeps square pixels, so players show exactly 1080x1920 (not a stretched 1077x1920).
-  "9:16": "crop='if(gt(iw/ih,9/16),ih*9/16,iw)':'if(gt(iw/ih,9/16),ih,iw*16/9)',scale=1080:1920,setsar=1",
-  "1:1": "crop='min(iw,ih)':'min(iw,ih)',scale=1080:1080,setsar=1",
-  "16:9": "crop='if(gt(iw/ih,16/9),ih*16/9,iw)':'if(gt(iw/ih,16/9),ih,iw*9/16)',scale=1920:1080,setsar=1",
-  original: "scale='if(gt(iw,ih),min(1920,iw),-2)':'if(gt(iw,ih),-2,min(1920,ih))',setsar=1",
-};
-
 export async function cutClip(jobId: string, index: number): Promise<boolean> {
   const job = await prisma.clipJob.findUniqueOrThrow({ where: { id: jobId } });
   if (job.status === "FAILED" || job.status === "DONE") return false;
@@ -523,18 +539,47 @@ export async function cutClip(jobId: string, index: number): Promise<boolean> {
       message: `Cutting clip ${index + 1} of ${clips.length}…`,
     });
     const sbx = await getSandbox();
-    let vf = ASPECT_FILTER[o.aspect] ?? ASPECT_FILTER["9:16"];
-    const srt = o.captions && segs.length ? clipSrt(segs, c.start, c.end) : "";
-    if (srt) {
-      await sbx.writeFiles([{ path: `${dir}/clip${index}.srt`, content: Buffer.from(srt) }]);
-      const size = o.aspect === "16:9" || o.aspect === "original" ? 18 : 13;
-      vf += `,subtitles=clip${index}.srt:force_style='FontName=DejaVu Sans,FontSize=${size},Bold=1,PrimaryColour=&H00FFFFFF,OutlineColour=&H00000000,BorderStyle=1,Outline=2,Shadow=0,Alignment=2,MarginV=${o.aspect === "9:16" ? 90 : 40}'`;
+    const aspect = OUT_SIZE[o.aspect] !== undefined ? o.aspect : "9:16";
+    // Source size, then framing: measured from edge maps of frames across the clip (free, no AI call).
+    const probe = await sh(`cd ${q(dir)} && ffprobe -v error -select_streams v:0 -show_entries stream=width,height,avg_frame_rate -of csv=p=0 source.video`, { timeoutMs: 30_000 });
+    const [w0, h0, rate] = probe.out.trim().split(/[,\s]+/);
+    const srcW = Number(w0);
+    const srcH = Number(h0);
+    const [fa, fb] = (rate ?? "").split("/").map(Number);
+    const fps = fa && fb ? fa / fb : 30;
+    const size = OUT_SIZE[aspect];
+    let layout = { mode: "fill" as "fill" | "fit", focusX: 0.5 };
+    if (size && srcW && srcH) {
+      const framing = o.framing ?? "auto";
+      let edges: Buffer = Buffer.alloc(0);
+      if (framing !== "fit") {
+        const m = await sh(`cd ${q(dir)} && ${edgeSampleCmd(index, c.start, c.end)}`, { timeoutMs: 90_000 });
+        if (m.code === 0) edges = (await sbx.readFileToBuffer({ path: `${dir}/edges${index}.raw` })) ?? Buffer.alloc(0);
+      }
+      layout = decideLayout(edges, srcW / srcH, size.W / size.H, framing);
     }
+    // Captions + hook headline + cliffhanger end card, rendered by libass with complex shaping (Indic scripts).
+    const withText = o.hookText !== false;
+    const ass = clipAss({
+      aspect,
+      layout,
+      segs: o.captions ? segs : [],
+      start: c.start,
+      end: c.end,
+      captions: o.captions && segs.length > 0,
+      headline: withText ? c.headline || c.title : undefined,
+      ending: withText ? c.ending : undefined,
+      srcW: srcW || 1920,
+      srcH: srcH || 1080,
+    });
+    await sbx.writeFiles([{ path: `${dir}/clip${index}.ass`, content: Buffer.from(ass) }]);
+    // Shorts/Reels don't need more than 30 fps; halving 60 fps sources halves the encoding work.
+    const graph = `${pictureFilter(aspect, layout)};[v]${fps > 31 ? "fps=30," : ""}ass=filename=clip${index}.ass:shaping=complex,format=yuv420p[out]`;
     const r = await sh(
-      `cd ${q(dir)} && ffmpeg -hide_banner -loglevel error -y -ss ${c.start} -to ${c.end} -i source.video -vf ${q(vf)} -c:v libx264 -preset veryfast -crf 23 -pix_fmt yuv420p -c:a aac -b:a 128k -movflags +faststart clip${index}.mp4`,
+      `cd ${q(dir)} && ffmpeg -hide_banner -loglevel error -y -ss ${c.start} -to ${c.end} -i source.video -filter_complex ${q(graph)} -map '[out]' -map '0:a?' -c:v libx264 -preset veryfast -crf 22 -pix_fmt yuv420p -c:a aac -b:a 128k -movflags +faststart clip${index}.mp4`,
       { timeoutMs: 280_000 },
     );
-    if (r.code !== 0) throw new Error(r.err.split("\n").slice(-2).join(" ").slice(0, 200) || "ffmpeg failed");
+    if (r.code !== 0) throw new Error(r.err.split("\n").slice(-2).join(" ").slice(0, 200) || "Cutting took too long or was stopped (ffmpeg gave no error). Try again or pick shorter clips.");
     const data = await sbx.readFileToBuffer({ path: `${dir}/clip${index}.mp4` });
     if (!data?.length) throw new Error("The clip came out empty.");
     const info = inspectUpload(data);
@@ -563,7 +608,7 @@ export async function cutClip(jobId: string, index: number): Promise<boolean> {
         }.mp4`,
       },
     });
-    clips[index] = { ...c, mediaId: id };
+    clips[index] = { ...c, mediaId: id, layout: layout.mode };
   } catch (e) {
     clips[index] = { ...c, error: errorMessage(e) };
   }

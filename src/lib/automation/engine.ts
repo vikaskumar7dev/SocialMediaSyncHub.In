@@ -67,7 +67,7 @@ function buildContext(automation: { name: string; trigger: Trigger }, input: unk
     const ns = e.type.split(".")[0];
     const alias: Record<string, string> = { clips: "clip", list: "pick" };
     const key = alias[ns] ?? ns;
-    if (["ai", "rss", "post", "clip", "image", "reel", "http", "pick"].includes(key)) ctx[key] = { ...((ctx[key] as object) ?? {}), ...e.output };
+    if (["ai", "rss", "post", "clip", "image", "reel", "video", "http", "pick"].includes(key)) ctx[key] = { ...((ctx[key] as object) ?? {}), ...e.output };
   }
   return ctx;
 }
@@ -242,6 +242,9 @@ async function executeStep(step: Step, ctx: Record<string, unknown>, info: RunIn
     case "reel.create":
       return reelStep(step.config, ctx, info);
 
+    case "video.create":
+      return videoStep(step.config, ctx, info);
+
     case "http.request":
       return httpStep(step.config, ctx);
 
@@ -311,6 +314,35 @@ async function clipsStep(cfg: Extract<Step, { type: "clips.create" }>["config"],
       status: "ok",
       message: `${clips.length} clip(s) ready; best: ${clips[0].title}`,
       output: { mediaId: clips[0].mediaId, title: clips[0].title, hook: clips[0].hook, ids: clips.map((c) => c.mediaId).join(","), count: clips.length, jobId },
+    },
+  };
+}
+
+async function videoStep(cfg: Extract<Step, { type: "video.create" }>["config"], ctx: Record<string, unknown>, info: RunInfo): Promise<Exec> {
+  const jobId = info.waiting?.jobId as string | undefined;
+  if (!jobId) {
+    const topic = renderTemplate(cfg.topic, ctx).trim();
+    if (topic.length < 5) throw new Error("Describe the video's topic (you can use {{rss.title}}, {{pick.item}}…).");
+    const { buildVideoInput } = await import("@/lib/video/presets");
+    const input = await buildVideoInput(info.userId, { topic, templateId: cfg.templateId, themeId: cfg.themeId, source: cfg.source, seconds: cfg.seconds, voice: cfg.voice });
+    const job = await prisma.creativeJob.create({ data: { userId: info.userId, type: "video", title: topic.slice(0, 120), input: input as unknown as Prisma.InputJsonValue } });
+    const { startVideo } = await import("@/lib/video/engine");
+    await startVideo(job.id);
+    return { result: { status: "poll", seconds: 30 }, log: { status: "waiting", message: "Video started…", output: { jobId: job.id } } };
+  }
+  const j = await prisma.creativeJob.findUnique({ where: { id: jobId } });
+  if (!j) throw new Error("The video job was deleted.");
+  if (j.status === "FAILED") throw new Error(`Video failed: ${j.error}`);
+  if (j.status !== "DONE")
+    return { result: { status: "poll", seconds: 30 }, log: { status: "waiting", message: `Video: ${j.message ?? j.status} (${j.progress}%)`, output: { jobId } } };
+  const out = (j.output as { mediaId?: string; caption?: string; hashtags?: string; title?: string } | null) ?? {};
+  if (!out.mediaId) throw new Error("The video job has no video.");
+  return {
+    result: { status: "ok" },
+    log: {
+      status: "ok",
+      message: `Video ready: ${out.title ?? j.title}`,
+      output: { mediaId: out.mediaId, caption: [out.caption, out.hashtags].filter(Boolean).join("\n\n"), title: out.title ?? j.title, jobId },
     },
   };
 }

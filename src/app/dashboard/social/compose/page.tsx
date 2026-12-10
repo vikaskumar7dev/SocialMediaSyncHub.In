@@ -37,7 +37,7 @@ async function ComposeLoader({ searchParams }: { searchParams: PageProps<"/dashb
   // Pre-attach uploads and text, e.g. from Clips ("?media=id1,id2&text=…").
   const initialMediaIds = (typeof sp.media === "string" ? sp.media : "")
     .split(",")
-    .filter((x) => /^[w-]{1,64}$/.test(x))
+    .filter((x) => /^[\w-]{1,64}$/.test(x))
     .slice(0, 10);
   const initialMessage = typeof sp.text === "string" ? sp.text.slice(0, 5000) : "";
 

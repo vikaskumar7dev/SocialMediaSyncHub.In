@@ -40,6 +40,8 @@ model User {
   clipJobs        ClipJob[]
   streamChannels  StreamChannel[]
   creativeJobs    CreativeJob[]
+  videoPresets    VideoPreset[]
+  modelHealth     ModelHealth[]
 
   /// Admin users list (newest first).
   @@index([createdAt])
@@ -539,4 +541,45 @@ model CreativeJob {
   user          User      @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([userId, createdAt])
+}
+
+/// Video Studio presets a user saved: "theme", "template" or "skill" (JSON shaped like the built-in catalog entries).
+model VideoPreset {
+  id        String   @id @default(cuid())
+  userId    String
+  kind      String   @db.VarChar(16)
+  name      String   @db.VarChar(120)
+  data      Json
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, kind])
+}
+
+/// How each AI model behaves for a user (whitelist + speed), used to order fallbacks.
+model ModelHealth {
+  id            String    @id @default(cuid())
+  userId        String
+  /// "text" | "image" | "video" | "voice"
+  kind          String    @db.VarChar(8)
+  /// "key:<keyId>:<model>" or "gateway:<model>"
+  ref           String    @db.VarChar(300)
+  successes     Int       @default(0)
+  failures      Int       @default(0)
+  /// Failures in a row since the last success.
+  streak        Int       @default(0)
+  /// Moving average of the response time of successful calls.
+  avgMs         Int?
+  lastError     String?   @db.VarChar(300)
+  lastOkAt      DateTime?
+  lastFailAt    DateTime?
+  /// Skipped until then (billing, rejected key, model gone, rate limit).
+  cooldownUntil DateTime?
+  updatedAt     DateTime  @updatedAt
+
+  user          User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, kind, ref])
 }

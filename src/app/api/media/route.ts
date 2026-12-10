@@ -64,7 +64,7 @@ async function finalizeBlobUpload(req: NextRequest, userId: string) {
   const detected = sniff(buf);
   if (!detected || detected.ext !== ext) {
     await cleanup();
-    return fail("Unsupported file. Upload a JPEG, PNG or GIF image, or an MP4/MOV video.");
+    return fail("Unsupported file. Upload a JPEG, PNG or GIF image, an MP4/MOV video, or MP3/M4A/WAV/OGG audio.");
   }
 
   let width: number | null = null;

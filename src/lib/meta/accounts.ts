@@ -2,7 +2,7 @@ import "server-only";
 import { prisma } from "@/lib/db";
 import { decrypt, encrypt } from "@/lib/crypto";
 import { MetaApiError, graph, type Paged } from "./graph";
-import { googleAccessToken } from "@/lib/google/youtube";
+import { googleAccessToken, isRevokedGoogleLogin } from "@/lib/google/youtube";
 import { linkedinAccessToken } from "@/lib/linkedin/api";
 import { metaConfig, oauthRedirectUri } from "./config";
 
@@ -212,7 +212,13 @@ export async function getOwnedAccount(userId: string, accountId: string) {
         ...account,
         token: await googleAccessToken(account.connectionId),
       };
-    } catch {
+    } catch (e) {
+      // Google won't refresh this login any more: flag the channel so the UI asks to reconnect it.
+      if (isRevokedGoogleLogin(e) && account.status === "ACTIVE") {
+        await prisma.socialAccount
+          .update({ where: { id: account.id }, data: { status: "EXPIRED", lastError: "YouTube login expired or was revoked. Reconnect YouTube." } })
+          .catch(() => undefined);
+      }
       return { ...account, token: decrypt(account.accessTokenEnc) }; // the API call will report the auth error
     }
   }

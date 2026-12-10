@@ -3,7 +3,7 @@
 import { useActionState, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { createClipJob } from "@/app/actions/clips";
-import { ASPECTS, DEFAULT_CLIP_OPTIONS, MAX_SOURCE_MINUTES } from "@/lib/clips/types";
+import { ASPECTS, DEFAULT_CLIP_OPTIONS, FRAMINGS, MAX_SOURCE_MINUTES } from "@/lib/clips/types";
 import { MediaPicker, type UploadedMedia } from "../social/compose/media-picker";
 
 const input =
@@ -35,6 +35,7 @@ export function ClipForm({
   const [media, setMedia] = useState<UploadedMedia[]>([]);
   const [length, setLength] = useState("medium");
   const [aspect, setAspect] = useState<string>(DEFAULT_CLIP_OPTIONS.aspect);
+  const [framing, setFraming] = useState<string>("auto");
   const len = LENGTHS.find((l) => l.id === length)!;
   const video = media.find((m) => m.kind === "VIDEO");
 
@@ -156,6 +157,28 @@ export function ClipForm({
             <option value="0">No captions</option>
           </select>
           {!hasTranscriber && <p className="mt-1 text-[11px] text-amber-700">Needs a Groq or OpenAI key</p>}
+        </div>
+      </div>
+
+      <div className="grid gap-3 sm:grid-cols-2">
+        <div>
+          <span className={label}>Framing</span>
+          <select name="framing" value={framing} onChange={(e) => setFraming(e.target.value)} className={input} disabled={aspect === "original"}>
+            {FRAMINGS.map((f) => (
+              <option key={f.id} value={f.id}>
+                {f.label}
+              </option>
+            ))}
+          </select>
+          <p className="mt-1 text-[11px] text-slate-500">{FRAMINGS.find((f) => f.id === framing)?.hint}</p>
+        </div>
+        <div>
+          <span className={label}>On-screen hook &amp; cliffhanger</span>
+          <select name="hookText" defaultValue="1" className={input}>
+            <option value="1">Add AI hook headline + cliffhanger ending</option>
+            <option value="0">No extra text</option>
+          </select>
+          <p className="mt-1 text-[11px] text-slate-500">Hook in the first seconds, a “wait for the next part” card at the end.</p>
         </div>
       </div>
 

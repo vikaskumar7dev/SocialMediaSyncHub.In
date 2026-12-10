@@ -6,8 +6,9 @@ import { requireUser } from "@/lib/dal";
 import { errorMessage } from "@/lib/meta/graph";
 import { startClipJob } from "@/lib/clips/engine";
 import { removeYoutubeCookies, saveYoutubeCookies } from "@/lib/clips/cookies";
-import { ASPECTS, type ClipOptions } from "@/lib/clips/types";
+import { ASPECTS, FRAMINGS, type ClipOptions } from "@/lib/clips/types";
 import type { Prisma } from "@/generated/prisma/client";
+import type { YtChannelHit } from "@/lib/clips/sources";
 
 const s = (fd: FormData, k: string) => String(fd.get(k) ?? "").trim();
 const n = (fd: FormData, k: string, min: number, max: number, def: number) => {
@@ -46,6 +47,8 @@ export async function createClipJob(_prev: ClipFormState, formData: FormData): P
     maxSeconds: Math.max(minSeconds + 5, n(formData, "maxSeconds", 10, 180, 60)),
     aspect: (ASPECTS.find((a) => a.id === s(formData, "aspect"))?.id ?? "9:16") as ClipOptions["aspect"],
     captions: s(formData, "captions") !== "0",
+    framing: (FRAMINGS.find((f) => f.id === s(formData, "framing"))?.id ?? "auto") as ClipOptions["framing"],
+    hookText: s(formData, "hookText") !== "0",
     focus: s(formData, "focus").slice(0, 300) || undefined,
     liveMinutes: n(formData, "liveMinutes", 1, 30, 10),
   };
@@ -73,16 +76,16 @@ export async function deleteClipJob(formData: FormData) {
 
 // ─── Followed streaming channels ─────────────────────────────────────────
 
-export type ChannelState = { ok?: boolean; message?: string } | undefined;
+export type ChannelState = { ok?: boolean; message?: string; choices?: YtChannelHit[] } | undefined;
 
 export async function followChannel(_prev: ChannelState, formData: FormData): Promise<ChannelState> {
   const user = await requireUser();
   const platform = s(formData, "platform");
   const input = s(formData, "channel").slice(0, 200);
-  if (!input) return { ok: false, message: "Enter a channel." };
+  if (!input && !s(formData, "pick")) return { ok: false, message: "Enter a channel." };
   if ((await prisma.streamChannel.count({ where: { userId: user.id } })) >= 30) return { ok: false, message: "You can follow at most 30 channels." };
   try {
-    const { anyGoogleToken, twitchUser, youtubeChannelByHandle } = await import("@/lib/clips/sources");
+    const { anyGoogleToken, twitchUser, findYoutubeChannels, youtubeAuthHint } = await import("@/lib/clips/sources");
     if (platform === "twitch") {
       const login = input
         .replace(/^https?:\/\/(www\.)?twitch\.tv\//i, "")
@@ -101,23 +104,33 @@ export async function followChannel(_prev: ChannelState, formData: FormData): Pr
     }
     if (platform === "youtube") {
       const token = await anyGoogleToken(user.id);
-      if (!token) return { ok: false, message: "Connect a YouTube channel first (Connections); it's used to read public channels." };
-      const ch = await youtubeChannelByHandle(token, input);
-      if (!ch) return { ok: false, message: "YouTube channel not found. Use its @handle or channel URL." };
+      if (!token) {
+        const expired = await prisma.socialAccount.count({ where: { userId: user.id, platform: "YOUTUBE", status: "EXPIRED" } });
+        return {
+          ok: false,
+          message: expired
+            ? "Your YouTube login expired or was revoked. Reconnect YouTube on the Connections page, then search again."
+            : "Connect a YouTube channel first (Connections); it's used to read public channels.",
+        };
+      }
+      // A channel picked from the search results comes in as its ID.
+      const pick = s(formData, "pick");
+      let hits: YtChannelHit[];
+      try {
+        hits = await findYoutubeChannels(token, /^UC[\w-]{22}$/.test(pick) ? pick : input);
+      } catch (e) {
+        return { ok: false, message: youtubeAuthHint("YouTube", e) };
+      }
+      if (!hits.length) return { ok: false, message: `No YouTube channel found for “${input}”. Try its @handle or channel URL.` };
+      const ch = /^UC[\w-]{22}$/.test(pick) || (hits[0].exact && hits.length === 1) ? hits[0] : null;
+      if (!ch) return { ok: false, message: `Found ${Math.min(6, hits.length)} channels for “${input}”: click the one you meant.`, choices: hits.slice(0, 6) };
       await prisma.streamChannel.upsert({
         where: { userId_platform_externalId: { userId: user.id, platform: "youtube", externalId: ch.id } },
-        create: {
-          userId: user.id,
-          platform: "youtube",
-          externalId: ch.id,
-          name: ch.snippet.title,
-          handle: ch.snippet.customUrl ?? null,
-          pictureUrl: ch.snippet.thumbnails?.default?.url ?? null,
-        },
-        update: { name: ch.snippet.title, pictureUrl: ch.snippet.thumbnails?.default?.url ?? null },
+        create: { userId: user.id, platform: "youtube", externalId: ch.id, name: ch.title, handle: ch.handle, pictureUrl: ch.picture },
+        update: { name: ch.title, pictureUrl: ch.picture },
       });
       revalidatePath("/dashboard/clips");
-      return { ok: true, message: `Following ${ch.snippet.title} on YouTube.` };
+      return { ok: true, message: `Following ${ch.title} on YouTube.` };
     }
     return { ok: false, message: "Choose YouTube or Twitch." };
   } catch (e) {

@@ -206,7 +206,13 @@ export function sniff(buf: Uint8Array): Sniffed | null {
     const brand = String.fromCharCode(b[8], b[9], b[10], b[11]);
     if (brand === "qt  ") return { kind: "VIDEO", mime: "video/quicktime", ext: "mov" };
     if (/^(isom|iso\d|mp4\d|avc1|M4V |mp41|mp42|dash|3gp\d|MSNV)/.test(brand)) return { kind: "VIDEO", mime: "video/mp4", ext: "mp4" };
+    if (/^(M4A |M4B )/.test(brand)) return { kind: "VIDEO", mime: "audio/mp4", ext: "m4a" };
   }
+  // Audio (story narration for Video Studio). Kept under the VIDEO kind: it plays in the same players and tools.
+  if (b[0] === 0x49 && b[1] === 0x44 && b[2] === 0x33) return { kind: "VIDEO", mime: "audio/mpeg", ext: "mp3" };
+  if (b[0] === 0xff && (b[1] & 0xe6) === 0xe2) return { kind: "VIDEO", mime: "audio/mpeg", ext: "mp3" };
+  if (String.fromCharCode(b[0], b[1], b[2], b[3]) === "RIFF" && String.fromCharCode(b[8], b[9], b[10], b[11]) === "WAVE") return { kind: "VIDEO", mime: "audio/wav", ext: "wav" };
+  if (String.fromCharCode(b[0], b[1], b[2], b[3]) === "OggS") return { kind: "VIDEO", mime: "audio/ogg", ext: "ogg" };
   return null;
 }
 
@@ -270,7 +276,7 @@ export function inspectUpload(buf: Buffer): ProbeResult {
   if (!t)
     return {
       ok: false,
-      error: "Unsupported file. Upload a JPEG, PNG or GIF image, or an MP4/MOV video.",
+      error: "Unsupported file. Upload a JPEG, PNG or GIF image, an MP4/MOV video, or MP3/M4A/WAV/OGG audio.",
     };
 
   if (t.kind === "IMAGE") {

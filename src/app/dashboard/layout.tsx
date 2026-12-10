@@ -92,6 +92,7 @@ async function SideNav() {
       label: "AI studio",
       items: [
         { href: "/dashboard/create", label: "Create with AI", icon: "pen" },
+        { href: "/dashboard/video", label: "Video Studio", icon: "film" },
         { href: "/dashboard/clips", label: "Clips", icon: "scissors" },
         { href: "/dashboard/ai", label: "Models & keys", icon: "sparkle" },
       ],
